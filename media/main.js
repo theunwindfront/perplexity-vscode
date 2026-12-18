@@ -93,14 +93,16 @@
 
   // ---------------- state / model picker
   const sel = () => state.selection || {};
-  function modelLabel() {
-    const s = sel(); if (s.mode) return cap(s.mode);
-    const m = state.models && s.model && state.models.models.find((x) => x.model === s.model);
-    if (!m) return 'Default';
-    return m.label + (s.effort ? ' · ' + s.effort : '') + (s.speed && s.speed !== 'Normal' ? ' · ' + s.speed : '');
+  // The model in use: this chat's own model once it has a session, otherwise the picker's choice.
+  function renderModel() {
+    const next = state.modelInfo || { label: 'Default', tip: '' };
+    const inUse = (state.hasSession && state.chatModel) || next;
+    $('modelBtn').textContent = inUse.label + ' ▾';
+    $('modelBtn').title = [inUse.tip, state.hasSession ? 'This chat keeps its model. The picker applies to new chats.' : 'Click to change model, reasoning and speed.'].filter(Boolean).join('\n');
+    $('modelNote').textContent = state.hasSession && state.chatModel && next.label !== inUse.label ? 'New chats: ' + next.label : '';
   }
   function renderState() {
-    $('modelBtn').textContent = modelLabel() + ' ▾';
+    renderModel();
     $('mic').classList.toggle('rec', !!state.recording); $('mic').textContent = state.recording ? 'Stop rec' : 'Mic';
     $('title').textContent = state.title || 'New chat';
     $('send').disabled = !!state.busy; $('stop').classList.toggle('hidden', !state.busy);
@@ -124,8 +126,9 @@
     if (!state.models) { p.textContent = 'Loading models…'; return; }
     const s = sel(), m = state.models.models.find((x) => x.model === s.model);
     if (pickerView === 'root') {
-      row('Presets', s.mode ? cap(s.mode) : '—', go('modes'));
-      row('Model', m ? m.label : 'Default', go('models'));
+      const info = state.modelInfo || {};
+      row('Presets', s.mode ? cap(s.mode) : s.model ? '—' : (info.head || 'Default'), go('modes'));
+      row('Model', m ? m.label : (info.name || 'Default'), go('models'));
       if (!s.mode) {
         row('Reasoning', cap(s.effort || (m && m.default_effort) || 'default'), go('effort'));
         if (m && m.speeds && m.speeds.length) row('Speed', s.speed || 'Normal', go('speed'));

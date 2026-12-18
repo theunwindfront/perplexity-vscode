@@ -51,7 +51,7 @@ Chat with Perplexity Computer inside your editor. Works in VS Code and in VS Cod
 ## Install
 
 ```bash
-code --install-extension perplexity-chat-0.3.0.vsix
+code --install-extension perplexity-chat-0.3.1.vsix
 ```
 
 In Antigravity, open Extensions, choose "…", then "Install from VSIX…".

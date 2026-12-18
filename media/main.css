@@ -70,3 +70,6 @@ table { border-collapse: collapse; margin: 6px 0; font-size: 12px; } th, td { bo
 .card-btns { margin-top: 5px; } .card-btns button { margin: 0 6px 0 0; }
 #quoteBtn { position: fixed; z-index: 20; font-size: 11px; padding: 2px 8px; margin: 0; }
 #input { max-height: 240px; }
+.modelrow { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; margin-top: 5px; font-size: 11px; }
+#modelBtn { max-width: 100%; white-space: normal; overflow: visible; text-align: left; margin: 0; font-size: 11px; }
+#modelNote { opacity: .65; }

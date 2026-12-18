@@ -124,9 +124,10 @@ class ChatHost {
 <form id="composer">
   <div id="chips"></div>
   <textarea id="input" rows="3"></textarea>
+  <div class="modelrow"><button type="button" id="modelBtn" class="ghost" title="Model, reasoning, speed">Default</button><span id="modelNote"></span></div>
   <div class="row">
     <span class="tools"><button type="button" id="attach" class="icon" title="Attach image or file (or paste an image)">+</button><button type="button" id="mention" class="icon" title="Mention a file (@)">@</button><button type="button" id="mic" class="icon" title="Record a voice message">Mic</button><label title="Send the open file / selection"><input type="checkbox" id="ctx"> File</label></span>
-    <span><button type="button" id="modelBtn" class="ghost" title="Model, reasoning, speed">Default</button><button type="button" id="stop" class="hidden">Stop</button><button type="submit" id="send">Send</button></span>
+    <span><button type="button" id="stop" class="hidden">Stop</button><button type="submit" id="send">Send</button></span>
   </div>
   <div id="picker" class="hidden"></div>
 </form>
@@ -142,6 +143,21 @@ class ChatHost {
     if (this.panel) this.panel.title = 'Perplexity: ' + this.title();
     this.post({ type: 'load', chat: this.chat });
     this.sendState();
+    this.resolveChatModel();
+  }
+
+  /** Ask the CLI which model an existing session uses, when we don't know yet. */
+  async resolveChatModel() {
+    const chat = this.chat;
+    if (!chat || !chat.threadId || chat.model) return;
+    try {
+      const info = JSON.parse(await runCli(['computer', 'session', 'show', '--json', chat.threadId]));
+      await this.ext.loadModels();
+      if (!info.model) return;
+      chat.model = this.ext.describeModel({ model: info.model, effort: info.effort || '' });
+      await this.store.save(chat);
+      if (this.chat === chat) this.sendState();
+    } catch (e) { log.appendLine('session model: ' + e.message); }
   }
 
   sendState() {
@@ -150,6 +166,7 @@ class ChatHost {
       attachments: this.attachments.map((f) => ({ name: path.basename(f), image: isImage(f) })),
       recording: !!this.rec, incognito: this.store.incognito, skill: this.nextSkill, busy: !!this.proc,
       title: this.title(), hasSession: !!(this.chat && this.chat.threadId), url: this.chat && this.chat.url,
+      modelInfo: this.ext.describeModel(), chatModel: (this.chat && this.chat.threadId && this.chat.model) || null,
       settings: { ctrlEnter: c.get('useCtrlEnterToSend'), escStops: c.get('escapeStopsPerplexity'), timestamps: c.get('showMessageTimestamps'),
         scrollOnSend: c.get('scrollToBottomOnSend'), focusView: c.get('focusView'), attachOpenFile: c.get('attachOpenFile') } });
   }
@@ -157,7 +174,7 @@ class ChatHost {
   async onMessage(m) {
     try {
       switch (m.type) {
-        case 'ready': return this.load(this.chat);
+        case 'ready': this.load(this.chat); this.ext.loadModels().then(() => this.sendState()); return;
         case 'send': return await this.send(m.text, m.includeContext);
         case 'slash': return await this.slash(m.cmd, m.arg || '');
         case 'stop': return this.stop();
@@ -388,6 +405,7 @@ class ChatHost {
       await this.ext.loadModels();
       if (this.chat.forkOf) { args.push('--fork', this.chat.forkOf); delete this.chat.forkOf; }
       args.push(...this.ext.modelArgs());
+      if (!args.includes('--fork')) this.chat.model = this.ext.describeModel();
       if (c.get('device') && !args.includes('--fork')) args.push('--device', c.get('device'));
       if (this.nextSkill) { args.push('--skill', this.nextSkill); this.nextSkill = ''; }
       if (this.store.incognito) args.push('--incognito');
@@ -540,6 +558,40 @@ class Extension {
     if (sel.effort && !sel.mode) a.push('--effort', sel.effort);
     return a;
   }
+  /**
+   * Describe a model choice in words: preset, model name, reasoning and speed.
+   * `spec` is a picker selection, or { model, effort } as reported for a session.
+   */
+  describeModel(spec) {
+    const picked = spec || this.store.selection;
+    const M = this.models, cap = (x) => (x ? x[0].toUpperCase() + x.slice(1) : '');
+    let mode = picked.mode || '', id = picked.model || '';
+    const isDefault = !spec && !mode && !id;
+    const out = { head: '', name: '', effort: '', speed: '', tip: '' };
+    if (!M) { out.head = mode ? cap(mode) : id ? '' : 'Default'; out.name = id; out.label = [out.head, out.name].filter(Boolean).join(' · ') || 'Default'; return out; }
+    if (isDefault && cfg().get('model')) id = cfg().get('model');            // perplexity.model setting
+    if (id && M.modes.some((x) => x.mode === id)) { mode = id; id = ''; }     // a preset given by name
+    if (!mode && !id) { const d = M.modes.find((x) => x.default); if (d) mode = d.mode; } // account default
+    if (mode) {
+      const md = M.modes.find((x) => x.mode === mode);
+      const m = md && M.models.filter((x) => md.description.includes(x.label)).sort((a, b) => b.label.length - a.label.length)[0];
+      out.head = (isDefault ? 'Default · ' : '') + (md ? md.label : cap(mode));
+      out.name = m ? m.label : '';
+      out.effort = cap(picked.effort || '');
+      out.tip = md ? `${md.label} preset: ${md.description} The preset sets the reasoning level itself.` : '';
+    } else {
+      let m = M.models.find((x) => x.model === id), speed = '';
+      if (!m) for (const x of M.models) { const sp = (x.speeds || []).find((y) => y.model === id); if (sp) { m = x; speed = sp.label; } }
+      out.head = isDefault ? 'Default' : '';
+      out.name = m ? m.label : id;
+      out.effort = cap(picked.effort || (m && m.default_effort) || '');
+      out.speed = m && m.speeds && m.speeds.length ? (speed || cap((picked.speed || 'Normal').toLowerCase())) : '';
+      out.tip = m ? m.description : '';
+    }
+    out.label = [out.head, out.name, out.effort, out.speed].filter(Boolean).join(' · ');
+    return out;
+  }
+
   async listSessions(search, archived) {
     const args = ['computer', 'session', 'list', '--json', '--limit', '50', '--prefer-here'];
     if (search) args.push('--search', search);

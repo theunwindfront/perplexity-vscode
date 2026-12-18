@@ -2,7 +2,7 @@
   "name": "perplexity-chat",
   "displayName": "Perplexity Chat",
   "description": "Perplexity Computer in VS Code and Antigravity: sidebar and tab chats, sessions view, model picker, voice, images, @-mentions, slash commands, fix-with actions and change review. Uses the Perplexity CLI.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "publisher": "theunwindfront",
   "license": "MIT",
   "engines": {
