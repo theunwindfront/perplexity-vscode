@@ -1,6 +1,22 @@
 <p align="center"><img src="media/logo.png" width="96" alt="Perplexity Chat logo"></p>
 
-# Perplexity Chat for VS Code and Antigravity
+<h1 align="center">Perplexity Chat for VS Code and Antigravity</h1>
+
+<p align="center">
+  <a href="https://github.com/theunwindfront/perplexity-vscode/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/theunwindfront/perplexity-vscode?label=release&color=0A4A66"></a>
+  <a href="https://github.com/theunwindfront/perplexity-vscode/releases"><img alt="Downloads from releases" src="https://img.shields.io/github/downloads/theunwindfront/perplexity-vscode/total?label=downloads&color=25C2D6"></a>
+  <a href="https://github.com/theunwindfront/perplexity-vscode/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/theunwindfront/perplexity-vscode?style=social"></a>
+  <a href="https://github.com/theunwindfront/perplexity-vscode"><img alt="Visits" src="https://visitor-badge.laobi.icu/badge?page_id=theunwindfront.perplexity-vscode&left_text=visits&right_color=%230A4A66"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/theunwindfront/perplexity-vscode?color=blue"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/theunwindfront/perplexity-vscode/releases/latest"><b>Download the latest release</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/theunwindfront/perplexity-vscode/stargazers"><b>Star this repo to save it</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/theunwindfront/perplexity-vscode/issues"><b>Report a problem</b></a>
+</p>
 
 Chat with Perplexity Computer inside your editor. Works in VS Code and in VS Code-based editors such as Antigravity, Cursor and Windsurf. It drives the [Perplexity CLI](https://github.com/perplexityai/perplexity), so it uses your existing sign-in and credits. There's no API key.
 
@@ -71,3 +87,28 @@ This is an independent, community-made extension. It is not published by Perplex
 - **Approvals:** the CLI can't answer approval prompts from a script. Answer them on the web, or set `perplexity.onInteraction` to `deny`.
 - **Change review:** the CLI edits files directly, so accept and reject work through Git (stage or revert), not as proposed edits.
 - **Project history:** a session belongs to the folder it was started in. Sessions started elsewhere appear under "all projects".
+
+## Support the project
+
+If this extension is useful to you, [star the repository](https://github.com/theunwindfront/perplexity-vscode/stargazers). A star saves it to your GitHub stars so you can find it again, and it helps other people discover it. To hear about new versions, choose Watch, then Custom, then Releases on the repository page.
+
+## Contributors
+
+Thanks to everyone who has contributed.
+
+[![Contributors](https://contrib.rocks/image?repo=theunwindfront/perplexity-vscode)](https://github.com/theunwindfront/perplexity-vscode/graphs/contributors)
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome.
+
+1. Fork the repository and create a branch for your change.
+2. Open the folder in VS Code and press F5 to launch a second window with the extension loaded.
+3. Run `npm run check` before you commit.
+4. Open a pull request that says what changed and how you tested it.
+
+For bugs, [open an issue](https://github.com/theunwindfront/perplexity-vscode/issues) with your editor version, your operating system and the output of the "Perplexity: Show Logs" command.
+
+## License
+
+[MIT](LICENSE)
