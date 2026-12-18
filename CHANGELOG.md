@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Contribution guide, issue forms and a pull request template.
+
 ## 1.0.0 - 2026-12-18
 
 First public release.

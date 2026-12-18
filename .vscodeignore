@@ -3,4 +3,5 @@ node_modules/**
 .github/**
 .vscode/**
 .gitignore
+CONTRIBUTING.md
 *.vsix

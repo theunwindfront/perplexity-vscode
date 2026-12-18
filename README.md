@@ -100,14 +100,14 @@ Thanks to everyone who has contributed.
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome.
+Bug reports, ideas and pull requests are welcome. Read the [contribution guide](CONTRIBUTING.md) first. It explains how the project works, how to run it and the rules for changes. The short version:
 
-1. Fork the repository and create a branch for your change.
-2. Open the folder in VS Code and press F5 to launch a second window with the extension loaded.
-3. Run `npm run check` before you commit.
-4. Open a pull request that says what changed and how you tested it.
+1. Open an issue before starting a large change.
+2. Fork the repository, create a branch, and press F5 in VS Code to run the extension.
+3. Keep each pull request to one change, with no new dependencies.
+4. Run `npm run check`, test in a light and a dark theme, and say how you tested it.
 
-For bugs, [open an issue](https://github.com/theunwindfront/perplexity-vscode/issues) with your editor version, your operating system and the output of the "Perplexity: Show Logs" command.
+To report a bug, [open an issue](https://github.com/theunwindfront/perplexity-vscode/issues/new/choose) using the bug report form.
 
 ## License
 
