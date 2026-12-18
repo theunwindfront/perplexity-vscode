@@ -1,0 +1,47 @@
+# Publishes a GitHub release with the installable .vsix whenever a version tag is pushed.
+#   npm version <patch|minor|major>   (or edit package.json and CHANGELOG.md)
+#   git push && git push --tags
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Check the tag matches package.json
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match package.json version $version" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Check syntax
+        run: npm run check
+
+      - name: Build the .vsix
+        run: npx --yes @vscode/vsce package
+
+      - name: Write release notes from CHANGELOG.md
+        run: |
+          awk -v v="$VERSION" '/^## /{p = ($2 == v); next} p' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then echo "Release $VERSION." > notes.md; fi
+          printf '\n## Install\n\nDownload `perplexity-chat-%s.vsix` below, then run:\n\n```bash\ncode --install-extension perplexity-chat-%s.vsix\n```\n\nIn Antigravity, open Extensions, choose "…", then "Install from VSIX…".\n' "$VERSION" "$VERSION" >> notes.md
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" perplexity-chat-*.vsix --title "Perplexity Chat $GITHUB_REF_NAME" --notes-file notes.md --verify-tag

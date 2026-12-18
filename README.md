@@ -60,11 +60,11 @@ This is an independent, community-made extension. It is not published by Perplex
 
 ## Install
 
-```bash
-code --install-extension perplexity-chat-0.4.0.vsix
-```
-
-In Antigravity, open Extensions, choose "…", then "Install from VSIX…".
+1. Download `perplexity-chat-1.0.0.vsix` from the [latest release](https://github.com/theunwindfront/perplexity-vscode/releases/latest).
+2. Install it:
+   - **VS Code:** run `code --install-extension perplexity-chat-1.0.0.vsix`.
+   - **Antigravity:** open Extensions, choose "…", then "Install from VSIX…".
+3. Sign in to the CLI once with `perplexity login`.
 
 ## Limits
 
