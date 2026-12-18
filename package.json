@@ -1,0 +1,766 @@
+{
+  "name": "perplexity-chat",
+  "displayName": "Perplexity Chat",
+  "description": "Perplexity Computer in VS Code and Antigravity: sidebar and tab chats, sessions view, model picker, voice, images, @-mentions, slash commands, fix-with actions and change review. Uses the Perplexity CLI.",
+  "version": "0.3.0",
+  "publisher": "theunwindfront",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "main": "./src/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "perplexity",
+          "title": "Perplexity",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "perplexity": [
+        {
+          "type": "webview",
+          "id": "perplexity.chat",
+          "name": "Chat"
+        },
+        {
+          "id": "perplexity.sessions",
+          "name": "Sessions"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "perplexity.sidebar.open",
+        "title": "Open in Side Bar",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.editor.open",
+        "title": "Open in New Tab",
+        "category": "Perplexity",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "perplexity.primaryEditor.open",
+        "title": "Open in Primary Editor",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.editor.openLast",
+        "title": "Open Last Chat",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.window.open",
+        "title": "Open in New Window",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.terminal.open",
+        "title": "Open in Terminal",
+        "category": "Perplexity",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "perplexity.focus",
+        "title": "Focus Input",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.blur",
+        "title": "Blur Input",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.focusLastMessage",
+        "title": "Focus Last Message",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.toggleFocusView",
+        "title": "Toggle Focus View",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.newChat",
+        "title": "New Chat",
+        "category": "Perplexity",
+        "icon": "$(add)"
+      },
+      {
+        "command": "perplexity.history",
+        "title": "Show History",
+        "category": "Perplexity",
+        "icon": "$(history)"
+      },
+      {
+        "command": "perplexity.reopenClosedSession",
+        "title": "Reopen Closed Session",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.nextSession",
+        "title": "Next Session",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.previousSession",
+        "title": "Previous Session",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.nextPrompt",
+        "title": "Go to Next Prompt",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.previousPrompt",
+        "title": "Go to Previous Prompt",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.showLogs",
+        "title": "Show Logs",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.logout",
+        "title": "Logout",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.login",
+        "title": "Login",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.update",
+        "title": "Update CLI",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.doctor",
+        "title": "Run Doctor",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.insertAtMention",
+        "title": "Insert @-Mention Reference",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.addToChat",
+        "title": "Add to Chat",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.askSelection",
+        "title": "Ask About Selection",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.addCellToChat",
+        "title": "Add Cell to Chat",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.fixDiagnostics",
+        "title": "Fix with Perplexity",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.fixTestFailure",
+        "title": "Fix with Perplexity",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.resolveMergeConflicts",
+        "title": "Resolve Merge Conflicts",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.explainCommit",
+        "title": "Review Last Commit",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.generateCommitMessage",
+        "title": "Generate Commit Message",
+        "category": "Perplexity",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "perplexity.reviewSessionChanges",
+        "title": "Review Session Changes",
+        "category": "Perplexity",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "perplexity.refreshSessionChanges",
+        "title": "Show Session Diff",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.acceptProposedDiff",
+        "title": "Accept Proposed Changes",
+        "category": "Perplexity",
+        "icon": "$(check)"
+      },
+      {
+        "command": "perplexity.rejectProposedDiff",
+        "title": "Reject Proposed Changes",
+        "category": "Perplexity",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "perplexity.sessionsView.refresh",
+        "title": "Refresh Sessions",
+        "category": "Perplexity",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "perplexity.sessionsView.toggleArchived",
+        "title": "Toggle Archived Sessions",
+        "category": "Perplexity",
+        "icon": "$(archive)"
+      },
+      {
+        "command": "perplexity.sessionsView.newSession",
+        "title": "New Session",
+        "category": "Perplexity",
+        "icon": "$(add)"
+      },
+      {
+        "command": "perplexity.sessionList.resume",
+        "title": "Resume Session",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.sessionList.openInTab",
+        "title": "Open in New Tab",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.sessionList.rename",
+        "title": "Rename...",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.sessionList.copyId",
+        "title": "Copy Session ID",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.copyLink",
+        "title": "Copy Link",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.openLinkInBrowser",
+        "title": "Open in Browser",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.sessionList.archive",
+        "title": "Archive",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.sessionList.unarchive",
+        "title": "Unarchive",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.sessionList.pin",
+        "title": "Pin",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.sessionList.unpin",
+        "title": "Unpin",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.sessionList.stop",
+        "title": "Stop Running Turn",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.sessionList.export",
+        "title": "Export Transcript",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.sessionList.delete",
+        "title": "Delete...",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.quoteSelection",
+        "title": "Quote Reply Text",
+        "category": "Perplexity"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "perplexity.newChat",
+          "when": "view == perplexity.chat",
+          "group": "navigation@1"
+        },
+        {
+          "command": "perplexity.history",
+          "when": "view == perplexity.chat",
+          "group": "navigation@2"
+        },
+        {
+          "command": "perplexity.editor.open",
+          "when": "view == perplexity.chat",
+          "group": "navigation@3"
+        },
+        {
+          "command": "perplexity.terminal.open",
+          "when": "view == perplexity.chat",
+          "group": "navigation@4"
+        },
+        {
+          "command": "perplexity.sessionsView.newSession",
+          "when": "view == perplexity.sessions",
+          "group": "navigation@1"
+        },
+        {
+          "command": "perplexity.sessionsView.refresh",
+          "when": "view == perplexity.sessions",
+          "group": "navigation@2"
+        },
+        {
+          "command": "perplexity.sessionsView.toggleArchived",
+          "when": "view == perplexity.sessions",
+          "group": "navigation@3"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "perplexity.sessionList.resume",
+          "when": "view == perplexity.sessions && viewItem =~ /^session/",
+          "group": "1@1"
+        },
+        {
+          "command": "perplexity.sessionList.openInTab",
+          "when": "view == perplexity.sessions && viewItem =~ /^session/",
+          "group": "1@2"
+        },
+        {
+          "command": "perplexity.openLinkInBrowser",
+          "when": "view == perplexity.sessions && viewItem =~ /^session/",
+          "group": "1@3"
+        },
+        {
+          "command": "perplexity.sessionList.rename",
+          "when": "view == perplexity.sessions && viewItem =~ /^session/",
+          "group": "2@1"
+        },
+        {
+          "command": "perplexity.sessionList.pin",
+          "when": "view == perplexity.sessions && viewItem =~ /^session/ && !(viewItem =~ /pinned/)",
+          "group": "2@2"
+        },
+        {
+          "command": "perplexity.sessionList.unpin",
+          "when": "view == perplexity.sessions && viewItem =~ /^session/ && viewItem =~ /pinned/",
+          "group": "2@2"
+        },
+        {
+          "command": "perplexity.sessionList.copyId",
+          "when": "view == perplexity.sessions && viewItem =~ /^session/",
+          "group": "3@1"
+        },
+        {
+          "command": "perplexity.copyLink",
+          "when": "view == perplexity.sessions && viewItem =~ /^session/",
+          "group": "3@2"
+        },
+        {
+          "command": "perplexity.sessionList.export",
+          "when": "view == perplexity.sessions && viewItem =~ /^session/",
+          "group": "3@3"
+        },
+        {
+          "command": "perplexity.sessionList.stop",
+          "when": "view == perplexity.sessions && viewItem =~ /^session/",
+          "group": "4@1"
+        },
+        {
+          "command": "perplexity.sessionList.archive",
+          "when": "view == perplexity.sessions && viewItem =~ /^session/ && !(viewItem =~ /archived/)",
+          "group": "4@2"
+        },
+        {
+          "command": "perplexity.sessionList.unarchive",
+          "when": "view == perplexity.sessions && viewItem =~ /^session/ && viewItem =~ /archived/",
+          "group": "4@2"
+        },
+        {
+          "command": "perplexity.sessionList.delete",
+          "when": "view == perplexity.sessions && viewItem =~ /^session/",
+          "group": "4@3"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "perplexity.addToChat",
+          "group": "perplexity@1"
+        },
+        {
+          "command": "perplexity.askSelection",
+          "when": "editorHasSelection",
+          "group": "perplexity@2"
+        },
+        {
+          "command": "perplexity.fixDiagnostics",
+          "when": "config.perplexity.showFixActions",
+          "group": "perplexity@3"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "perplexity.editor.open",
+          "group": "navigation@100",
+          "when": "config.perplexity.showEditorTitleButton"
+        },
+        {
+          "command": "perplexity.acceptProposedDiff",
+          "when": "isInDiffEditor && resourceScheme == git",
+          "group": "navigation@1"
+        },
+        {
+          "command": "perplexity.rejectProposedDiff",
+          "when": "isInDiffEditor && resourceScheme == git",
+          "group": "navigation@2"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "perplexity.addToChat",
+          "group": "perplexity@1"
+        }
+      ],
+      "scm/resourceState/context": [
+        {
+          "command": "perplexity.addToChat",
+          "group": "perplexity@1"
+        },
+        {
+          "command": "perplexity.resolveMergeConflicts",
+          "group": "perplexity@2"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "perplexity.generateCommitMessage",
+          "group": "navigation@50",
+          "when": "scmProvider == git"
+        }
+      ],
+      "notebook/cell/title": [
+        {
+          "command": "perplexity.addCellToChat",
+          "group": "inline/cell@99"
+        }
+      ],
+      "testing/message/context": [
+        {
+          "command": "perplexity.fixTestFailure",
+          "when": "config.perplexity.showFixActions"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "perplexity.quoteSelection",
+          "when": "webviewId == perplexity.chat || webviewId == perplexityPanel"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "perplexity.sessionList.resume",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.sessionList.openInTab",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.sessionList.rename",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.sessionList.copyId",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.copyLink",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.openLinkInBrowser",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.sessionList.archive",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.sessionList.unarchive",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.sessionList.pin",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.sessionList.unpin",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.sessionList.stop",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.sessionList.export",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.sessionList.delete",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.fixTestFailure",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.quoteSelection",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Perplexity",
+      "properties": {
+        "perplexity.cliPath": {
+          "type": "string",
+          "default": "perplexity",
+          "description": "Path to the perplexity CLI."
+        },
+        "perplexity.model": {
+          "type": "string",
+          "default": "",
+          "description": "Fallback model or mode for new chats when nothing is picked in the model menu (see `perplexity computer models`)."
+        },
+        "perplexity.device": {
+          "type": "string",
+          "default": "here",
+          "description": "Where new chats run: here (this machine, can edit your files), cloud, or a device name."
+        },
+        "perplexity.onInteraction": {
+          "type": "string",
+          "default": "deny",
+          "description": "When a session asks for approval or input: deny declines and continues; fail pauses so you can answer on the web.",
+          "enum": [
+            "deny",
+            "fail"
+          ]
+        },
+        "perplexity.environmentVariables": {
+          "type": "object",
+          "default": {},
+          "description": "Environment variables for the Perplexity CLI process."
+        },
+        "perplexity.preferredLocation": {
+          "type": "string",
+          "default": "sidebar",
+          "description": "Where Focus Input (Ctrl+Escape) opens the chat.",
+          "enum": [
+            "sidebar",
+            "panel"
+          ]
+        },
+        "perplexity.useCtrlEnterToSend": {
+          "type": "boolean",
+          "default": false,
+          "description": "Send with Ctrl+Enter (Cmd+Enter on macOS); Enter adds a new line."
+        },
+        "perplexity.escapeStopsPerplexity": {
+          "type": "boolean",
+          "default": true,
+          "description": "Press Escape in the chat to stop a running answer."
+        },
+        "perplexity.autosave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Save unsaved files before sending, so Perplexity sees your latest edits."
+        },
+        "perplexity.attachOpenFile": {
+          "type": "boolean",
+          "default": false,
+          "description": "Add the path of the file open in the editor to every message."
+        },
+        "perplexity.attachSelection": {
+          "type": "boolean",
+          "default": true,
+          "description": "Add your editor selection to messages."
+        },
+        "perplexity.respectGitIgnore": {
+          "type": "boolean",
+          "default": true,
+          "description": "Leave node_modules, vendor, dist and .git out of @-mention suggestions."
+        },
+        "perplexity.showFixActions": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show \"Fix with Perplexity\" on errors, warnings and failed tests."
+        },
+        "perplexity.focusView": {
+          "type": "boolean",
+          "default": true,
+          "description": "Fold work steps into a collapsed row under each reply."
+        },
+        "perplexity.showMessageTimestamps": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show when each message was sent."
+        },
+        "perplexity.scrollToBottomOnSend": {
+          "type": "boolean",
+          "default": true,
+          "description": "Scroll to the bottom when you send a message."
+        },
+        "perplexity.enableNewConversationShortcut": {
+          "type": "boolean",
+          "default": true,
+          "description": "Start a new chat with Ctrl+N (Cmd+N) while the chat is focused."
+        },
+        "perplexity.showEditorTitleButton": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show an Open Perplexity button in the editor title bar."
+        },
+        "perplexity.archiveInactiveSessionsDays": {
+          "type": "number",
+          "default": 0,
+          "description": "Archive completed Perplexity sessions inactive for this many days (0 = never)."
+        },
+        "perplexity.recordCommand": {
+          "type": "string",
+          "default": "",
+          "description": "Custom command that records audio until interrupted; {file} is replaced with the .wav path. Empty auto-detects arecord, sox or ffmpeg."
+        },
+        "perplexity.windowsMicName": {
+          "type": "string",
+          "default": "Microphone",
+          "description": "Windows only: DirectShow microphone name for ffmpeg (`ffmpeg -list_devices true -f dshow -i dummy`)."
+        }
+      }
+    },
+    "keybindings": [
+      {
+        "command": "perplexity.focus",
+        "key": "ctrl+escape",
+        "mac": "cmd+escape",
+        "when": "!perplexity.sideBarActive || editorTextFocus"
+      },
+      {
+        "command": "perplexity.editor.open",
+        "key": "ctrl+shift+escape",
+        "mac": "cmd+shift+escape"
+      },
+      {
+        "command": "perplexity.insertAtMention",
+        "key": "alt+k",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "perplexity.addToChat",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "perplexity.newChat",
+        "key": "ctrl+n",
+        "mac": "cmd+n",
+        "when": "config.perplexity.enableNewConversationShortcut && (activeWebviewPanelId == perplexityPanel || focusedView == perplexity.chat)"
+      },
+      {
+        "command": "perplexity.reopenClosedSession",
+        "key": "ctrl+shift+t",
+        "mac": "cmd+shift+t",
+        "when": "perplexity.lastClosedWasSession && activeWebviewPanelId == perplexityPanel"
+      },
+      {
+        "command": "perplexity.toggleFocusView",
+        "key": "ctrl+alt+f",
+        "when": "activeWebviewPanelId == perplexityPanel || focusedView == perplexity.chat"
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "perplexity.start",
+        "title": "Get started with Perplexity",
+        "description": "Chat with Perplexity Computer inside your editor.",
+        "steps": [
+          {
+            "id": "login",
+            "title": "Sign in to the CLI",
+            "description": "The extension uses the Perplexity CLI.\n[Sign in](command:perplexity.login)",
+            "media": {
+              "markdown": "README.md"
+            }
+          },
+          {
+            "id": "open",
+            "title": "Open the chat",
+            "description": "Press Ctrl+Escape, or click the Perplexity icon.\n[Open chat](command:perplexity.focus)",
+            "media": {
+              "markdown": "README.md"
+            }
+          },
+          {
+            "id": "context",
+            "title": "Give it context",
+            "description": "Type @ to mention files, select code and press Alt+K, or right-click \u2192 Add to Chat.",
+            "media": {
+              "markdown": "README.md"
+            }
+          },
+          {
+            "id": "model",
+            "title": "Pick a model",
+            "description": "Use the model button or /model for presets, reasoning and speed.",
+            "media": {
+              "markdown": "README.md"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "scripts": {
+    "package": "npx --yes @vscode/vsce package",
+    "check": "node --check src/extension.js && node --check media/main.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/theunwindfront/perplexity-vscode.git"
+  }
+}
