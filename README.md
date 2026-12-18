@@ -1,30 +1,40 @@
-# Perplexity for VS Code and Antigravity
+<p align="center"><img src="media/logo.png" width="96" alt="Perplexity Chat logo"></p>
+
+# Perplexity Chat for VS Code and Antigravity
 
 Chat with Perplexity Computer inside your editor. Works in VS Code and in VS Code-based editors such as Antigravity, Cursor and Windsurf. It drives the [Perplexity CLI](https://github.com/perplexityai/perplexity), so it uses your existing sign-in and credits. There's no API key.
 
+![A chat tab showing a reply with folded work steps, a code block and a changed-files card](media/screenshot.png)
+
+The screenshot shows the chat tab with a sample conversation.
+
+This is an independent, community-made extension. It is not published by Perplexity.
+
 ## Features
 
-- **Chat anywhere:** in the side bar, in editor tabs (several at once), in a new window, or in a terminal.
-- **Sessions view:** your Perplexity sessions in the activity bar. Right-click one to resume, open it in a tab, rename, pin, copy its ID or link, export, stop, archive or delete it.
-- **Model picker:** presets (Light, Standard, High, Ultra) or a specific model, with reasoning effort and speed, loaded live from your account.
+- **Sessions side bar:** the Perplexity icon in the activity bar lists your sessions, grouped by day. Click one and it opens as a chat tab in the editor area, next to your code tabs. A session that's already open is brought to the front instead of opened twice.
+- **History per project:** each project folder has its own chat history. The side bar shows the open project's sessions by default, and the globe button switches to all projects. You can search sessions, show archived ones, and see unread counts on the icon.
+- **Chat tabs:** open several chats at once, move them to the side or to a new window, and get them back after a window reload. You can also continue a session in a terminal.
+- **Session actions:** hover a session to open it to the side, rename or archive it. Right-click for pin, copy ID or link, export, stop and delete.
+- **Model picker:** presets (Light, Standard, High, Ultra) or a specific model, with reasoning effort and speed, loaded live from your account. The model in use is named on the picker button, in the chat header and on each reply.
 - **Context:**
   - `@file` and `@file#L10-20` mentions, with autocomplete.
   - Alt+K inserts a reference to your current selection, or use right-click → Add to Chat in the editor, Explorer or Source Control.
-  - Drag files in, paste or attach images, add notebook cells.
-- **Voice:** the Mic button records on your machine, and Perplexity transcribes the clip and replies.
+  - A toggle includes the open file or selection. You can also drag files in, paste or attach images, and add notebook cells.
+- **Voice:** the microphone button records on your machine, and Perplexity transcribes the clip and replies.
 - **Actions:**
   - Fix with Perplexity: a quick fix on errors and warnings, and on failed tests.
   - Resolve merge conflicts, review the last commit, and generate a commit message from staged changes.
 - **Reviewing changes:** when a turn changes files, a card opens a review list. You can view each diff, then accept it (stage) or reject it (revert), one file at a time or all at once.
 - **Replies:**
   - Work steps fold into a single row.
-  - Code blocks have Copy, Insert, New file and Run (for shell blocks).
+  - Code blocks have buttons to copy, insert at the cursor, open as a new file, and run (for shell blocks).
   - File references open in the editor. Selecting reply text gives a Quote button.
-  - Click one of your earlier messages to edit and resend it.
+  - Hover one of your messages to copy it or edit and resend it.
 - **Slash commands** (type `/`): `/new /clear /history /sessions /model /mode /effort /speed /attach /mic /stop /skill /incognito /device /web /export /usage /rename /diff /review /fork /side /pending /refresh /tab /terminal /logs /help`.
 - **Approvals:** if a session asks for approval, a card shows the request with a link to answer it on the web.
 - **Other:**
-  - You get a notification when a reply finishes while the chat is hidden.
+  - You get a notification when a reply finishes while its tab is hidden.
   - A status bar entry opens the chat.
   - A walkthrough covers setup, and over 20 settings let you adjust behavior (search for `perplexity.` in Settings).
 
@@ -32,11 +42,11 @@ Chat with Perplexity Computer inside your editor. Works in VS Code and in VS Cod
 
 | Action | Key |
 |---|---|
-| Focus chat input | Ctrl+Esc (Cmd+Esc) |
-| Open in new tab | Ctrl+Shift+Esc |
+| Focus the chat tab (opens one if needed) | Ctrl+Esc (Cmd+Esc) |
+| New chat tab | Ctrl+Shift+Esc |
 | Insert @-mention of selection | Alt+K |
 | Add selection to chat | Ctrl+Alt+K |
-| New chat (chat focused) | Ctrl+N |
+| New chat tab (chat focused) | Ctrl+N |
 | Reopen closed chat tab | Ctrl+Shift+T |
 | Previous / next prompt | Ctrl+Alt+Up / Down |
 | Toggle folded steps | Ctrl+Alt+F |
@@ -51,7 +61,7 @@ Chat with Perplexity Computer inside your editor. Works in VS Code and in VS Cod
 ## Install
 
 ```bash
-code --install-extension perplexity-chat-0.3.1.vsix
+code --install-extension perplexity-chat-0.4.0.vsix
 ```
 
 In Antigravity, open Extensions, choose "…", then "Install from VSIX…".
@@ -60,3 +70,4 @@ In Antigravity, open Extensions, choose "…", then "Install from VSIX…".
 
 - **Approvals:** the CLI can't answer approval prompts from a script. Answer them on the web, or set `perplexity.onInteraction` to `deny`.
 - **Change review:** the CLI edits files directly, so accept and reject work through Git (stage or revert), not as proposed edits.
+- **Project history:** a session belongs to the folder it was started in. Sessions started elsewhere appear under "all projects".

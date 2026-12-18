@@ -1,5 +1,5 @@
 // Perplexity Chat for VS Code / Antigravity, backed by the Perplexity CLI.
-// Feature set modelled on the Claude Code extension: sidebar + editor tabs, sessions view,
+// Feature set modelled on the Claude Code extension: a Sessions side bar, chats in editor tabs,
 // @-mentions, add-to-chat, fix-with actions, change review, keybindings, settings.
 const vscode = require('vscode');
 const cp = require('child_process');
@@ -78,25 +78,29 @@ async function expandMentions(text) {
 
 // ---------------------------------------------------------------- store
 class Store {
+  // Chat history lives in workspaceState, so each project folder has its own history.
+  // The model choice and incognito switch are personal preferences and stay global.
   constructor(context) { this.context = context; this.emitter = new vscode.EventEmitter(); this.onChange = this.emitter.event; }
-  get chats() { return this.context.globalState.get(HISTORY_KEY, []); }
+  get chats() { return this.context.workspaceState.get(HISTORY_KEY, []); }
   async save(chat) {
     if (!chat || !chat.messages.length) return;
     chat.updatedAt = new Date().toISOString();
     const list = this.chats.filter((c) => c.id !== chat.id);
     list.unshift(JSON.parse(JSON.stringify(chat)));
-    await this.context.globalState.update(HISTORY_KEY, list.slice(0, MAX_LOCAL_CHATS));
+    await this.context.workspaceState.update(HISTORY_KEY, list.slice(0, MAX_LOCAL_CHATS));
     this.emitter.fire();
   }
-  async remove(id) { await this.context.globalState.update(HISTORY_KEY, this.chats.filter((c) => c.id !== id)); this.emitter.fire(); }
+  async remove(id) { await this.context.workspaceState.update(HISTORY_KEY, this.chats.filter((c) => c.id !== id && c.threadId !== id)); this.emitter.fire(); }
   get(id) { return this.chats.find((c) => c.id === id || c.threadId === id); }
   get selection() { return this.context.globalState.get('perplexity.selection', { mode: '', model: '', effort: '', speed: '' }); }
   set selection(v) { this.context.globalState.update('perplexity.selection', v); }
   get incognito() { return this.context.globalState.get('perplexity.incognito', false); }
   set incognito(v) { this.context.globalState.update('perplexity.incognito', v); }
+  get showAll() { return this.context.workspaceState.get('perplexity.showAllSessions', false); }
+  set showAll(v) { this.context.workspaceState.update('perplexity.showAllSessions', v); }
 }
 
-// ---------------------------------------------------------------- one chat UI (sidebar or editor tab)
+// ---------------------------------------------------------------- one chat UI (an editor tab)
 class ChatHost {
   constructor(ext, webview, kind, panel) {
     this.ext = ext; this.webview = webview; this.kind = kind; this.panel = panel;
@@ -105,32 +109,48 @@ class ChatHost {
     webview.options = { enableScripts: true, localResourceRoots: [media] };
     webview.html = this.html(media);
     webview.onDidReceiveMessage((m) => this.onMessage(m));
+    this.ready = new Promise((res) => { this.markReady = res; });
   }
+  /** Resolves once the webview script is running (or after a short wait). */
+  whenReady() { return Promise.race([this.ready, new Promise((r) => setTimeout(r, 4000))]); }
 
   html(media) {
     const w = this.webview;
     const js = w.asWebviewUri(vscode.Uri.joinPath(media, 'main.js')), css = w.asWebviewUri(vscode.Uri.joinPath(media, 'main.css'));
+    const logo = w.asWebviewUri(vscode.Uri.joinPath(media, 'logo.svg'));
     const nonce = Math.random().toString(36).slice(2);
+    const b = (id, icon, title, cls = 'ib', extra = '') => `<button type="button" id="${id}" class="${cls}" data-icon="${icon}" title="${title}" aria-label="${title}" ${extra}></button>`;
     return `<!DOCTYPE html><html><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${w.cspSource} data:; style-src ${w.cspSource}; script-src 'nonce-${nonce}';">
-<link rel="stylesheet" href="${css}"></head><body data-vscode-context='{"preventDefaultContextMenuItems":false}'>
-<div id="history" class="hidden"><div class="hist-head"><b>History</b><button id="histClose">Close</button></div>
-  <input id="histSearch" placeholder="Search Perplexity sessions…"><div id="histList"></div></div>
-<div id="topbar"><span id="title">New chat</span><span><button class="icon" id="tbHistory" title="History">History</button><button class="icon" id="tbNew" title="New chat">New</button></span></div>
-<div id="messages"></div>
-<button id="quoteBtn" class="hidden">Quote</button>
-<div id="status"></div>
-<div id="slash" class="hidden"></div>
-<form id="composer">
-  <div id="chips"></div>
-  <textarea id="input" rows="3"></textarea>
-  <div class="modelrow"><button type="button" id="modelBtn" class="ghost" title="Model, reasoning, speed">Default</button><span id="modelNote"></span></div>
-  <div class="row">
-    <span class="tools"><button type="button" id="attach" class="icon" title="Attach image or file (or paste an image)">+</button><button type="button" id="mention" class="icon" title="Mention a file (@)">@</button><button type="button" id="mic" class="icon" title="Record a voice message">Mic</button><label title="Send the open file / selection"><input type="checkbox" id="ctx"> File</label></span>
-    <span><button type="button" id="stop" class="hidden">Stop</button><button type="submit" id="send">Send</button></span>
+<link rel="stylesheet" href="${css}"></head><body data-logo="${logo}">
+<header id="topbar">
+  <div class="tcol"><span id="title">New chat</span><span id="chatModel"></span></div>
+  <div class="tb-actions">${b('tbWeb', 'external', 'Open on perplexity.ai', 'ib hidden')}${b('tbHistory', 'history', 'Chat history')}${b('tbNew', 'newchat', 'New chat')}</div>
+</header>
+<main id="messages"><div id="thread"></div></main>
+<button type="button" id="quoteBtn" class="hidden" data-icon="quote">Quote</button>
+<footer id="dock">
+  ${b('toBottom', 'down', 'Jump to latest', 'ib float hidden')}
+  <div id="status"></div>
+  <div class="cwrap">
+  <div id="slash" class="pop hidden"></div>
+  <div id="picker" class="pop hidden"></div>
+  <form id="composer">
+    <div id="chips"></div>
+    <textarea id="input" rows="1" aria-label="Message"></textarea>
+    <div class="bar">
+      <div class="tools">${b('attach', 'attach', 'Attach images or files')}${b('mention', 'at', 'Mention a file')}${b('ctx', 'filecode', 'Include the open file or selection', 'ib', 'aria-pressed="false"')}${b('mic', 'mic', 'Record a voice message')}
+        <button type="button" id="modelBtn" class="pill" title="Model, reasoning, speed"><span id="modelLabel">Default</span></button></div>
+      <div class="go">${b('stop', 'stop', 'Stop', 'round stop hidden')}<button type="submit" id="send" class="round" data-icon="send" title="Send" aria-label="Send"></button></div>
+    </div>
+  </form>
   </div>
-  <div id="picker" class="hidden"></div>
-</form>
+  <div id="hint"><span id="modelNote"></span><span id="keys"></span></div>
+</footer>
+<div id="history" class="overlay hidden"><div class="sheet">
+  <div class="sheet-head"><b>Chat history</b>${b('histClose', 'close', 'Close')}</div>
+  <label class="search" data-icon="search"><input id="histSearch" placeholder="Search sessions" aria-label="Search sessions"></label>
+  <div id="histList"></div></div></div>
 <script nonce="${nonce}" src="${js}"></script></body></html>`;
   }
 
@@ -141,7 +161,7 @@ class ChatHost {
   load(chat) {
     this.chat = chat && chat !== this.chat ? JSON.parse(JSON.stringify(chat)) : chat;
     if (this.panel) this.panel.title = 'Perplexity: ' + this.title();
-    this.post({ type: 'load', chat: this.chat });
+    this.post({ type: 'load', chat: this.chat, busy: !!(this.proc || this.sending) });
     this.sendState();
     this.resolveChatModel();
   }
@@ -164,17 +184,20 @@ class ChatHost {
     const c = cfg();
     this.post({ type: 'state', selection: this.store.selection, models: this.ext.models, slash: SLASH,
       attachments: this.attachments.map((f) => ({ name: path.basename(f), image: isImage(f) })),
-      recording: !!this.rec, incognito: this.store.incognito, skill: this.nextSkill, busy: !!this.proc,
+      recording: !!this.rec, incognito: this.store.incognito, skill: this.nextSkill, busy: !!(this.proc || this.sending),
+      activeFile: this.ext.activeFileLabel(), project: workspaceDir() ? path.basename(workspaceDir()) : '',
       title: this.title(), hasSession: !!(this.chat && this.chat.threadId), url: this.chat && this.chat.url,
       modelInfo: this.ext.describeModel(), chatModel: (this.chat && this.chat.threadId && this.chat.model) || null,
       settings: { ctrlEnter: c.get('useCtrlEnterToSend'), escStops: c.get('escapeStopsPerplexity'), timestamps: c.get('showMessageTimestamps'),
-        scrollOnSend: c.get('scrollToBottomOnSend'), focusView: c.get('focusView'), attachOpenFile: c.get('attachOpenFile') } });
+        scrollOnSend: c.get('scrollToBottomOnSend'), focusView: c.get('focusView'), attachOpenFile: c.get('attachOpenFile'), showModel: c.get('showModelInChat'), width: c.get('transcriptWidth') } });
   }
 
   async onMessage(m) {
     try {
       switch (m.type) {
-        case 'ready': this.load(this.chat); this.ext.loadModels().then(() => this.sendState()); return;
+        case 'ready': this.markReady(); this.load(this.chat); this.ext.loadModels().then(() => this.sendState());
+          if (this.pendingId) this.post({ type: 'status', text: 'Loading session…' });
+          return;
         case 'send': return await this.send(m.text, m.includeContext);
         case 'slash': return await this.slash(m.cmd, m.arg || '');
         case 'stop': return this.stop();
@@ -195,8 +218,8 @@ class ChatHost {
         case 'review': return await this.ext.reviewChanges();
         case 'refresh': return await this.refresh();
         case 'insert': {
-          const ed = vscode.window.activeTextEditor || vscode.window.visibleTextEditors[0];
-          if (ed) await ed.edit((e) => e.replace(ed.selection, m.text)); else vscode.window.showWarningMessage('Open an editor to insert code.');
+          const ed = await this.ext.targetEditor();
+          if (ed) await ed.edit((e) => e.replace(ed.selection, m.text)); else vscode.window.showWarningMessage('Open a file first, then insert the code.');
           return;
         }
         case 'newFile': { const doc = await vscode.workspace.openTextDocument({ content: m.text, language: m.lang || undefined }); return vscode.window.showTextDocument(doc); }
@@ -250,12 +273,12 @@ class ChatHost {
   }
 
   async showHistory(search) {
-    const local = this.store.chats.map((c) => ({ id: c.id, title: c.title, updated: c.updatedAt, source: 'local' }))
+    const local = this.store.chats.map((c) => ({ id: c.id, title: c.title, updated: c.updatedAt, source: 'local', model: c.model && c.model.label }))
       .filter((c) => !search || (c.title || '').toLowerCase().includes(search.toLowerCase()));
     this.post({ type: 'history', local, remote: null, loading: true });
     const remote = await this.ext.listSessions(search).catch((e) => { this.post({ type: 'error', text: 'Could not list sessions: ' + e.message }); return []; });
     const ids = new Set(this.store.chats.flatMap((c) => [c.id, c.threadId]));
-    this.post({ type: 'history', local, remote: remote.filter((r) => !ids.has(r.id)).map((t) => ({ id: t.id, title: t.title, updated: t.updated_at, status: t.status, source: 'remote' })), loading: false });
+    this.post({ type: 'history', local, remote: remote.filter((r) => !ids.has(r.id)).map((t) => ({ id: t.id, title: t.title, updated: t.updated_at, status: t.status, source: 'remote', here: !!t.here })), loading: false });
   }
 
   async mentionSearch(q) {
@@ -352,7 +375,7 @@ class ChatHost {
         const out = await runCli(['computer', 'exec', '--side', id, '--on-interaction', 'deny', arg], workspaceDir());
         this.post({ type: 'status', text: '' });
         return this.post({ type: 'side', question: arg, text: out.trim() }); }
-      case '/tab': return this.ext.openInTab(this.chat);
+      case '/tab': return this.ext.openInTab(this.chat, vscode.ViewColumn.Beside);
       case '/terminal': return this.ext.openTerminal(id);
       case '/logs': return log.show();
       case '/help': return this.post({ type: 'info', text: SLASH.map(([c, d]) => `${c.padEnd(11)} ${d}`).join('\n') +
@@ -362,18 +385,19 @@ class ChatHost {
   }
 
   async contextBlock(always) {
-    const ed = vscode.window.activeTextEditor || vscode.window.visibleTextEditors[0];
-    if (!ed) return '';
-    const c = cfg(), rel = vscode.workspace.asRelativePath(ed.document.uri), sel = ed.selection;
+    const ctx = await this.ext.editorContext();
+    if (!ctx) return '';
+    const c = cfg(), doc = ctx.doc, sel = ctx.selection, rel = vscode.workspace.asRelativePath(doc.uri);
+    const hasSel = sel && !sel.isEmpty;
     if (!always) {
       let out = '';
       if (c.get('attachOpenFile')) out += `\n\n(Open file in editor: ${rel})`;
-      if (c.get('attachSelection') && !sel.isEmpty) out += `\n\nSelected in ${rel} lines ${sel.start.line + 1}-${sel.end.line + 1}:\n\`\`\`${ed.document.languageId}\n${ed.document.getText(sel)}\n\`\`\``;
+      if (c.get('attachSelection') && hasSel && vscode.window.activeTextEditor) out += `\n\nSelected in ${rel} lines ${sel.start.line + 1}-${sel.end.line + 1}:\n\`\`\`${doc.languageId}\n${doc.getText(sel)}\n\`\`\``;
       return out;
     }
-    const text = sel.isEmpty ? ed.document.getText() : ed.document.getText(sel);
-    const where = sel.isEmpty ? rel : `${rel} lines ${sel.start.line + 1}-${sel.end.line + 1}`;
-    return `\n\nContext from ${where}:\n\`\`\`${ed.document.languageId}\n${text.slice(0, 80000)}\n\`\`\``;
+    const text = hasSel ? doc.getText(sel) : doc.getText();
+    const where = hasSel ? `${rel} lines ${sel.start.line + 1}-${sel.end.line + 1}` : rel;
+    return `\n\nContext from ${where}:\n\`\`\`${doc.languageId}\n${text.slice(0, 80000)}\n\`\`\``;
   }
 
   // ---------- send a turn
@@ -391,21 +415,22 @@ class ChatHost {
 
     if (!this.chat) this.chat = { id: 'local-' + Date.now(), threadId: null, title: (text || 'Voice message').slice(0, 60), messages: [] };
     const now = new Date().toISOString();
+    if (!this.chat.threadId) { await this.ext.loadModels(); if (!this.chat.forkOf) this.chat.model = this.ext.describeModel(); }
     this.chat.messages.push({ role: 'user', text: shown, at: now });
-    const answer = { role: 'assistant', text: '', steps: [], at: now };
+    const answer = { role: 'assistant', text: '', steps: [], at: now, model: (this.chat.model && this.chat.model.label) || '' };
     this.chat.messages.push(answer);
+    this.sending = true;
     this.load(this.chat);
 
     const c = cfg(), cwd = workspaceDir();
     const args = ['computer', 'exec', '--json', '--usage', '--on-interaction', c.get('onInteraction') || 'deny'];
     const fresh = !this.chat.threadId;
-    if (cwd && !(fresh && c.get('device') === 'cloud')) args.push('-C', cwd);
+    if (cwd && fresh && c.get('device') !== 'cloud') args.push('-C', cwd); // a resumed session keeps its folder
     if (!fresh) args.push('--resume', this.chat.threadId);
     else {
       await this.ext.loadModels();
       if (this.chat.forkOf) { args.push('--fork', this.chat.forkOf); delete this.chat.forkOf; }
       args.push(...this.ext.modelArgs());
-      if (!args.includes('--fork')) this.chat.model = this.ext.describeModel();
       if (c.get('device') && !args.includes('--fork')) args.push('--device', c.get('device'));
       if (this.nextSkill) { args.push('--skill', this.nextSkill); this.nextSkill = ''; }
       if (this.store.incognito) args.push('--incognito');
@@ -432,9 +457,9 @@ class ChatHost {
       }
     });
     proc.stderr.on('data', (d) => { stderr += d; log.append(String(d)); });
-    proc.on('error', (e) => this.post({ type: 'error', text: 'Could not start the perplexity CLI: ' + e.message }));
+    proc.on('error', (e) => { this.sending = false; this.post({ type: 'error', text: 'Could not start the perplexity CLI: ' + e.message }); });
     proc.on('close', async (code) => {
-      this.proc = null; this.ext.updateContext();
+      this.proc = null; this.sending = false; this.ext.updateContext();
       if (!answer.text && code !== 0) answer.text = '(No answer. ' + (this.lastError || stderr.trim() || 'exit code ' + code) + ')';
       this.post({ type: 'busy', busy: false });
       await this.store.save(this.chat); this.load(this.chat); this.ext.sessions.refresh();
@@ -442,13 +467,13 @@ class ChatHost {
         const after = cwd ? await git(['status', '--porcelain'], cwd) : null;
         if (after !== null && after !== headBefore && after.trim()) this.post({ type: 'changes', count: after.trim().split('\n').length });
       } catch {}
-      if (!(this.panel ? this.panel.visible : this.ext.sidebarVisible())) {
+      if (!this.panel.visible) {
         vscode.window.showInformationMessage(`Perplexity finished: ${this.title()}`, 'Show').then((b) => b && this.reveal());
       }
     });
   }
 
-  reveal() { if (this.panel) this.panel.reveal(); else vscode.commands.executeCommand('perplexity.chat.focus'); }
+  reveal() { this.panel.reveal(); }
 
   handleEvent(ev, items, answer, push) {
     const s = (t) => this.post({ type: 'status', text: t });
@@ -463,7 +488,7 @@ class ChatHost {
           const st = answer.steps.find((x) => x.id === it.id);
           if (st) Object.assign(st, { title: it.title, status: it.status, detail: it.detail || it.output || st.detail });
           else answer.steps.push({ id: it.id, title: it.title, status: it.status, detail: it.detail || it.output || '' });
-          s('… ' + it.title); push();
+          s(it.title); push();
         }
         break;
       }
@@ -494,26 +519,91 @@ function parseTranscript(md) {
 }
 
 // ---------------------------------------------------------------- sessions tree view
-class SessionsTree {
-  constructor(ext) { this.ext = ext; this.emitter = new vscode.EventEmitter(); this.onDidChangeTreeData = this.emitter.event; this.cache = null; this.showArchived = false; }
-  refresh() { this.cache = null; this.emitter.fire(); }
-  async getChildren(el) {
-    if (el) return [];
-    if (!this.cache) {
-      try { this.cache = await this.ext.listSessions(null, this.showArchived); }
-      catch (e) { return [Object.assign(new vscode.TreeItem('Could not list sessions: ' + e.message), { iconPath: new vscode.ThemeIcon('error') })]; }
-    }
-    return this.cache;
+const ACTIVE = /^(pending|running|in_progress|working|queued)$/;
+function relTime(iso) {
+  const ms = Date.now() - Date.parse(iso);
+  if (!(ms >= 0)) return '';
+  const m = Math.floor(ms / 60000);
+  if (m < 1) return 'now'; if (m < 60) return m + 'm';
+  const h = Math.floor(m / 60); if (h < 24) return h + 'h';
+  const d = Math.floor(h / 24); if (d < 7) return d + 'd';
+  return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+/** Bucket sessions the way chat apps do: sections first, then by day. */
+function groupSessions(list) {
+  const start = new Date(); start.setHours(0, 0, 0, 0);
+  const day = 86400000, t0 = start.getTime();
+  const groups = new Map();
+  const add = (rank, key, label, t, collapsed) => { if (!groups.has(key)) groups.set(key, { kind: 'group', rank, key, label, collapsed: !!collapsed, items: [] }); groups.get(key).items.push(t); };
+  for (const t of list) {
+    const at = Date.parse(t.updated_at) || 0;
+    if (t.archived) add(90, 'archived', 'Archived', t, true);
+    else if (t.section) add(1, 'sec-' + t.section, t.section[0].toUpperCase() + t.section.slice(1), t);
+    else if (ACTIVE.test(t.status)) add(2, 'active', 'In progress', t);
+    else if (at >= t0) add(10, 'today', 'Today', t);
+    else if (at >= t0 - day) add(11, 'yesterday', 'Yesterday', t);
+    else if (at >= t0 - 7 * day) add(12, 'week', 'Previous 7 days', t);
+    else if (at >= t0 - 30 * day) add(13, 'month', 'Previous 30 days', t);
+    else add(14, 'older', 'Older', t, true);
   }
-  getTreeItem(t) {
-    if (t instanceof vscode.TreeItem) return t;
+  return [...groups.values()].sort((a, b) => a.rank - b.rank);
+}
+
+class SessionsTree {
+  constructor(ext) { this.ext = ext; this.emitter = new vscode.EventEmitter(); this.onDidChangeTreeData = this.emitter.event; this.cache = null; this.showArchived = false; this.search = ''; this.view = null; }
+  /** Like Claude Code, the list is scoped to the open project unless you ask for everything. */
+  get projectOnly() { return !!workspaceDir() && !this.ext.store.showAll; }
+  refresh() { this.cache = null; this.emitter.fire(); }
+  redraw() { this.emitter.fire(); }
+  async getChildren(el) {
+    if (el) return el.kind === 'group' ? el.items : [];
+    let all;
+    try { all = this.cache || (this.cache = await this.ext.listSessions(this.search || null, this.showArchived)); }
+    catch (e) { this.chrome([], 0); return [{ kind: 'note', label: 'Could not list sessions', detail: e.message }]; }
+    const mine = new Set(this.ext.store.chats.flatMap((c) => [c.id, c.threadId]));
+    const list = this.projectOnly ? all.filter((t) => t.here || mine.has(t.id)) : all;
+    this.chrome(list, all.length);
+    return groupSessions(list);
+  }
+  chrome(list, total) {
+    if (!this.view) return;
+    const scope = this.projectOnly ? path.basename(workspaceDir()) : 'All projects';
+    this.view.description = [scope, this.search && `"${this.search}"`, this.showArchived && 'with archived'].filter(Boolean).join(' · ');
+    const unread = list.filter((t) => t.unread).length;
+    this.view.badge = unread ? { value: unread, tooltip: `${unread} unread session${unread === 1 ? '' : 's'}` } : undefined;
+    this.view.message = list.length ? undefined
+      : this.search ? `No sessions match "${this.search}".`
+      : this.projectOnly && total ? 'No chats in this project yet. Use the globe button above to see all projects.' : undefined;
+  }
+  getTreeItem(el) {
+    if (el.kind === 'group') {
+      const g = new vscode.TreeItem(el.label, el.collapsed ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.Expanded);
+      g.id = 'group:' + el.key; g.description = String(el.items.length); g.contextValue = 'group';
+      return g;
+    }
+    if (el.kind === 'note') {
+      const n = new vscode.TreeItem(el.label); n.description = el.detail; n.tooltip = el.detail;
+      n.iconPath = new vscode.ThemeIcon('error', new vscode.ThemeColor('errorForeground')); n.contextValue = 'note';
+      return n;
+    }
+    const t = el, active = ACTIVE.test(t.status), failed = /fail|error/.test(t.status || '');
     const item = new vscode.TreeItem(t.title || 'Untitled');
-    item.id = t.id; item.session = t;
-    item.description = (t.status && t.status !== 'completed' ? t.status + ' · ' : '') + (t.updated_at ? new Date(t.updated_at).toLocaleDateString() : '');
-    item.tooltip = new vscode.MarkdownString(`**${t.title}**\n\n${(t.preview || '').replace(/\n/g, ' ')}\n\n${t.web_url || ''}`);
-    item.iconPath = new vscode.ThemeIcon(t.archived ? 'archive' : t.status === 'running' || t.status === 'pending' ? 'sync~spin' : t.unread ? 'circle-filled' : 'comment-discussion');
-    item.contextValue = 'session' + (t.archived ? '.archived' : '') + (t.pinned ? '.pinned' : '');
-    item.command = { command: 'perplexity.sessionList.resume', title: 'Resume', arguments: [item] };
+    item.id = t.id;
+    item.description = [relTime(t.updated_at), active && 'working', failed && 'failed', t.scheduled && 'scheduled'].filter(Boolean).join(' · ');
+    const blue = new vscode.ThemeColor('charts.blue');
+    item.iconPath = t.archived ? new vscode.ThemeIcon('archive')
+      : active ? new vscode.ThemeIcon('loading~spin', blue)
+      : failed ? new vscode.ThemeIcon('error', new vscode.ThemeColor('errorForeground'))
+      : t.unread ? new vscode.ThemeIcon('circle-filled', blue)
+      : t.scheduled ? new vscode.ThemeIcon('clock')
+      : new vscode.ThemeIcon('comment');
+    const tip = new vscode.MarkdownString();
+    tip.appendMarkdown(`**${(t.title || 'Untitled').replace(/([*_`\[\]])/g, '\\$1')}**\n\n`);
+    if (t.preview) tip.appendText(t.preview.replace(/\s+/g, ' ').slice(0, 280) + '\n\n');
+    tip.appendMarkdown(`${t.status || ''} · ${t.updated_at ? new Date(t.updated_at).toLocaleString() : ''}${t.here ? ' · this project' : ''}`);
+    item.tooltip = tip;
+    item.contextValue = 'session' + (t.archived ? '.archived' : '') + (t.section === 'pinned' ? '.pinned' : '');
+    item.command = { command: 'perplexity.sessionList.resume', title: 'Open', arguments: [t] };
     return item;
   }
 }
@@ -532,13 +622,36 @@ class FixProvider {
 class Extension {
   constructor(context) {
     this.context = context; this.store = new Store(context); this.models = null;
-    this.sidebar = null; this.sidebarView = null; this.panels = new Set(); this.lastHost = null; this.closed = [];
+    this.panels = new Set(); this.lastHost = null; this.closed = [];
+    this.lastEditor = null; // { uri, selection } of the code editor used last
     this.sessions = new SessionsTree(this);
   }
-  hosts() { return [this.sidebar, ...this.panels].filter(Boolean); }
-  active() { return this.lastHost && this.hosts().includes(this.lastHost) ? this.lastHost : this.sidebar || [...this.panels][0]; }
+  trackEditor(ed) {
+    if (!ed || !['file', 'untitled', 'vscode-remote'].includes(ed.document.uri.scheme)) return;
+    this.lastEditor = { uri: ed.document.uri, selection: ed.selection };
+  }
+  activeFileLabel() {
+    const ed = vscode.window.activeTextEditor;
+    const uri = ed ? ed.document.uri : this.lastEditor && this.lastEditor.uri;
+    return uri ? path.basename(uri.fsPath || uri.path || '') : '';
+  }
+  /** The document and selection to use as chat context. */
+  async editorContext() {
+    const ed = vscode.window.activeTextEditor || vscode.window.visibleTextEditors.find((e) => e.document.uri.scheme === 'file');
+    if (ed) return { doc: ed.document, selection: ed.selection };
+    if (!this.lastEditor) return null;
+    try { return { doc: await vscode.workspace.openTextDocument(this.lastEditor.uri), selection: this.lastEditor.selection }; } catch { return null; }
+  }
+  /** A live editor to write into; reopens the last code file if only the chat is visible. */
+  async targetEditor() {
+    const ed = vscode.window.activeTextEditor || vscode.window.visibleTextEditors.find((e) => e.document.uri.scheme === 'file');
+    if (ed) return ed;
+    if (!this.lastEditor) return null;
+    try { return await vscode.window.showTextDocument(this.lastEditor.uri, { selection: this.lastEditor.selection, preview: false }); } catch { return null; }
+  }
+  hosts() { return [...this.panels]; }
+  active() { return this.lastHost && this.panels.has(this.lastHost) ? this.lastHost : [...this.panels][0]; }
   broadcastState() { this.hosts().forEach((h) => h.sendState()); }
-  sidebarVisible() { return !!(this.sidebarView && this.sidebarView.visible); }
   updateContext() { vscode.commands.executeCommand('setContext', 'perplexity.busy', this.hosts().some((h) => h.proc)); }
 
   async loadModels() {
@@ -599,20 +712,21 @@ class Extension {
     return (JSON.parse(await runCli(args, workspaceDir())).tasks || []);
   }
 
-  resolveWebviewView(view) {
-    this.sidebarView = view;
-    this.sidebar = new ChatHost(this, view.webview, 'sidebar');
-    this.lastHost = this.lastHost || this.sidebar;
-    view.onDidChangeVisibility(() => { if (view.visible) this.lastHost = this.sidebar; vscode.commands.executeCommand('setContext', 'perplexity.sideBarActive', view.visible); });
-    vscode.commands.executeCommand('setContext', 'perplexity.sideBarActive', true);
-  }
+  /** Where chat tabs open: the main editor area (like a file), or beside it. */
+  chatColumn() { return cfg().get('openSessionsInActiveGroup') === false ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active; }
 
   openInTab(chat, column) {
-    const panel = vscode.window.createWebviewPanel('perplexityPanel', 'Perplexity', column || vscode.ViewColumn.Beside,
+    const panel = vscode.window.createWebviewPanel('perplexityPanel', 'Perplexity', column || this.chatColumn(),
       { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'media')] });
-    panel.iconPath = vscode.Uri.joinPath(this.context.extensionUri, 'media', 'icon.svg');
+    return this.attachPanel(panel, chat);
+  }
+
+  /** Wire a chat UI into a tab (a new one, or one VS Code restored after a reload). */
+  attachPanel(panel, chat) {
+    panel.iconPath = vscode.Uri.joinPath(this.context.extensionUri, 'media', 'logo.svg');
     const host = new ChatHost(this, panel.webview, 'panel', panel);
     host.chat = chat ? JSON.parse(JSON.stringify(chat)) : null;
+    if (chat && chat.title) panel.title = 'Perplexity: ' + chat.title;
     this.panels.add(host); this.lastHost = host;
     panel.onDidChangeViewState(() => { if (panel.active) this.lastHost = host; });
     panel.onDidDispose(() => { this.panels.delete(host); host.stop(); this.store.save(host.chat); if (host.chat) this.closed.push(host.chat.id);
@@ -620,13 +734,25 @@ class Extension {
     return host;
   }
 
+  /** Open a session as a chat tab; if it is already open, show that tab instead. */
+  async openSession(id, title, column) {
+    const open = [...this.panels].find((h) => h.pendingId === id || (h.chat && (h.chat.threadId === id || h.chat.id === id)));
+    if (open) { open.panel.reveal(); return open; }
+    const local = this.store.get(id);
+    const host = this.openInTab(local || null, column);
+    if (local) return host;
+    host.pendingId = id; host.panel.title = 'Perplexity: ' + (title || 'Session');
+    try { await host.openRemote(id, title); } finally { host.pendingId = null; }
+    return host;
+  }
+
+  /** Focus the current chat tab, opening one if there is none. */
   async focusChat() {
-    const where = cfg().get('preferredLocation');
-    if (where === 'panel') { const h = this.active(); if (h && h.panel) { h.panel.reveal(); h.post({ type: 'focus' }); return h; } return this.openInTab(null, vscode.ViewColumn.Beside); }
-    await vscode.commands.executeCommand('perplexity.chat.focus');
-    await new Promise((r) => setTimeout(r, 150));
-    if (this.sidebar) { this.lastHost = this.sidebar; this.sidebar.post({ type: 'focus' }); }
-    return this.sidebar;
+    let h = this.active();
+    if (h) h.panel.reveal(); else h = this.openInTab(null);
+    await h.whenReady();
+    h.post({ type: 'focus' });
+    return h;
   }
 
   openTerminal(sessionId) {
@@ -677,15 +803,32 @@ function activate(context) {
   log = vscode.window.createOutputChannel('Perplexity');
   const ext = new Extension(context);
   const reg = (id, fn) => context.subscriptions.push(vscode.commands.registerCommand(id, (...a) => Promise.resolve(fn(...a)).catch((e) => vscode.window.showErrorMessage('Perplexity: ' + e.message))));
-  const sessionId = (item) => (item && (item.session ? item.session.id : item.id)) || (ext.active() && ext.active().chat && ext.active().chat.threadId);
+  // Tree commands receive the session object; palette commands fall back to the active chat.
+  const sess = (item) => (item && item.id && item.kind !== 'group' ? item : null);
+  const sessionId = (item) => (sess(item) && sess(item).id) || (ext.active() && ext.active().chat && ext.active().chat.threadId);
+  const sessionTitle = (item) => (sess(item) && sess(item).title) || (ext.active() && ext.active().title()) || 'Session';
+  const sessionUrl = (item) => (sess(item) && sess(item).web_url) || `https://www.perplexity.ai/computer/tasks/${sessionId(item)}`;
   const sessionCli = async (args, msg) => { await runCli(['computer', 'session', ...args], workspaceDir()); ext.sessions.refresh(); if (msg) vscode.window.setStatusBarMessage(msg, 3000); };
 
   context.subscriptions.push(
     log,
-    vscode.window.registerWebviewViewProvider('perplexity.chat', ext, { webviewOptions: { retainContextWhenHidden: true } }),
-    vscode.window.registerTreeDataProvider('perplexity.sessions', ext.sessions),
+    vscode.window.registerWebviewPanelSerializer('perplexityPanel', { // bring chat tabs back after a window reload
+      async deserializeWebviewPanel(panel, state) {
+        const id = state && state.chatId, local = id && ext.store.get(id);
+        const host = ext.attachPanel(panel, local || null);
+        if (id && !local && !String(id).startsWith('local-')) { host.pendingId = id; host.openRemote(id).catch((e) => log.appendLine('restore: ' + e.message)).finally(() => { host.pendingId = null; }); }
+      },
+    }),
+    (ext.sessions.view = vscode.window.createTreeView('perplexity.sessions', { treeDataProvider: ext.sessions, showCollapseAll: true })),
+    vscode.window.onDidChangeActiveTextEditor((ed) => { ext.trackEditor(ed); ext.broadcastState(); }),
+    vscode.window.onDidChangeTextEditorSelection((e) => ext.trackEditor(e.textEditor)),
     vscode.languages.registerCodeActionsProvider({ scheme: 'file' }, new FixProvider(), { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
   );
+
+  ext.trackEditor(vscode.window.activeTextEditor);
+  ext.sessions.view.onDidChangeVisibility((e) => e.visible && ext.sessions.refresh(), null, context.subscriptions);
+  const setCtx = (k, v) => vscode.commands.executeCommand('setContext', k, v);
+  setCtx('perplexity.showAllSessions', ext.store.showAll); setCtx('perplexity.sessionsFiltered', false);
 
   // status bar entry
   const sb = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
@@ -693,22 +836,23 @@ function activate(context) {
   context.subscriptions.push(sb);
 
   // opening
-  reg('perplexity.sidebar.open', async () => { await vscode.commands.executeCommand('perplexity.chat.focus'); });
-  reg('perplexity.editor.open', () => ext.openInTab(null, vscode.ViewColumn.Beside));
+  reg('perplexity.sidebar.open', () => vscode.commands.executeCommand('perplexity.sessions.focus'));
+  reg('perplexity.editor.open', () => ext.openInTab(null));
+  reg('perplexity.editor.openBeside', () => ext.openInTab(null, vscode.ViewColumn.Beside));
   reg('perplexity.primaryEditor.open', () => ext.openInTab(null, vscode.ViewColumn.One));
-  reg('perplexity.editor.openLast', () => ext.openInTab(ext.store.chats[0] || null, vscode.ViewColumn.Beside));
+  reg('perplexity.editor.openLast', () => { const c = ext.store.chats[0]; return c ? ext.openSession(c.threadId || c.id, c.title) : ext.openInTab(null); });
   reg('perplexity.window.open', async () => { const h = ext.openInTab(null, vscode.ViewColumn.Active); await vscode.commands.executeCommand('workbench.action.moveEditorToNewWindow'); return h; });
   reg('perplexity.terminal.open', () => ext.openTerminal());
   reg('perplexity.focus', () => ext.focusChat());
   reg('perplexity.blur', () => vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup'));
   reg('perplexity.focusLastMessage', async () => { const h = await ext.focusChat(); h && h.post({ type: 'focusLast' }); });
   reg('perplexity.toggleFocusView', async () => { await cfg().update('focusView', !cfg().get('focusView'), vscode.ConfigurationTarget.Global); });
-  reg('perplexity.newChat', async () => { const h = ext.active() || (await ext.focusChat()); h && h.newChat(); });
-  reg('perplexity.history', async () => { const h = ext.active() || (await ext.focusChat()); h && h.post({ type: 'openHistory', search: '' }); });
+  reg('perplexity.newChat', async () => { const h = ext.openInTab(null); await h.whenReady(); h.post({ type: 'focus' }); });
+  reg('perplexity.history', async () => { const h = await ext.focusChat(); h.post({ type: 'openHistory', search: '' }); });
   reg('perplexity.reopenClosedSession', () => { const id = ext.closed.pop(); if (id) ext.openInTab(ext.store.get(id)); vscode.commands.executeCommand('setContext', 'perplexity.lastClosedWasSession', ext.closed.length > 0); });
   reg('perplexity.nextPrompt', () => ext.active() && ext.active().post({ type: 'navPrompt', dir: 1 }));
   reg('perplexity.previousPrompt', () => ext.active() && ext.active().post({ type: 'navPrompt', dir: -1 }));
-  const cycle = (d) => { const list = ext.store.chats; if (!list.length) return; const h = ext.active() || ext.sidebar; if (!h) return;
+  const cycle = (d) => { const list = ext.store.chats; if (!list.length) return; const h = ext.active(); if (!h) return;
     const i = list.findIndex((c) => h.chat && c.id === h.chat.id); h.load(list[(i + d + list.length) % list.length]); };
   reg('perplexity.nextSession', () => cycle(1));
   reg('perplexity.previousSession', () => cycle(-1));
@@ -768,13 +912,28 @@ function activate(context) {
   // sessions view
   reg('perplexity.sessionsView.refresh', () => ext.sessions.refresh());
   reg('perplexity.sessionsView.toggleArchived', () => { ext.sessions.showArchived = !ext.sessions.showArchived; ext.sessions.refresh(); });
-  reg('perplexity.sessionsView.newSession', () => ext.openInTab(null));
-  reg('perplexity.sessionList.resume', async (item) => { const h = ext.sidebar && ext.sidebarVisible() ? ext.sidebar : ext.active() || (await ext.focusChat()); if (h) await h.openRemote(sessionId(item), item && item.label); });
-  reg('perplexity.sessionList.openInTab', async (item) => { const h = ext.openInTab(null); await h.openRemote(sessionId(item), item && item.label); });
-  reg('perplexity.sessionList.rename', async (item) => { const t = await vscode.window.showInputBox({ prompt: 'New name', value: item && item.label }); if (t) await sessionCli(['rename', sessionId(item), t], 'Renamed'); });
+  reg('perplexity.sessionsView.newSession', () => vscode.commands.executeCommand('perplexity.newChat'));
+  reg('perplexity.sessionsView.search', async () => {
+    const q = await vscode.window.showInputBox({ prompt: 'Search sessions', placeHolder: 'Words from the title or the conversation', value: ext.sessions.search });
+    if (q === undefined) return;
+    ext.sessions.search = q.trim(); setCtx('perplexity.sessionsFiltered', !!ext.sessions.search); ext.sessions.refresh();
+  });
+  reg('perplexity.sessionsView.clearSearch', () => { ext.sessions.search = ''; setCtx('perplexity.sessionsFiltered', false); ext.sessions.refresh(); });
+  const scope = (all) => { ext.store.showAll = all; setCtx('perplexity.showAllSessions', all); ext.sessions.redraw(); };
+  reg('perplexity.sessionsView.showAll', () => scope(true));
+  reg('perplexity.sessionsView.showProject', () => scope(false));
+  reg('perplexity.sessionList.resume', (item) => ext.openSession(sessionId(item), sessionTitle(item)));
+  reg('perplexity.sessionList.openInTab', (item) => ext.openSession(sessionId(item), sessionTitle(item), vscode.ViewColumn.Beside));
+  reg('perplexity.sessionList.rename', async (item) => {
+    const id = sessionId(item), t = await vscode.window.showInputBox({ prompt: 'Rename session', value: sessionTitle(item) });
+    if (!t) return;
+    await sessionCli(['rename', id, t], 'Renamed');
+    const local = ext.store.get(id); if (local) { local.title = t; await ext.store.save(local); }
+    const open = ext.hosts().find((h) => h.chat && h.chat.threadId === id); if (open) { open.chat.title = t; open.load(open.chat); }
+  });
   reg('perplexity.sessionList.copyId', (item) => vscode.env.clipboard.writeText(sessionId(item)));
-  reg('perplexity.copyLink', (item) => vscode.env.clipboard.writeText((item && item.session && item.session.web_url) || `https://www.perplexity.ai/computer/tasks/${sessionId(item)}`));
-  reg('perplexity.openLinkInBrowser', (item) => vscode.env.openExternal(vscode.Uri.parse((item && item.session && item.session.web_url) || `https://www.perplexity.ai/computer/tasks/${sessionId(item)}`)));
+  reg('perplexity.copyLink', (item) => vscode.env.clipboard.writeText(sessionUrl(item)));
+  reg('perplexity.openLinkInBrowser', (item) => vscode.env.openExternal(vscode.Uri.parse(sessionUrl(item))));
   reg('perplexity.sessionList.archive', (item) => sessionCli(['archive', sessionId(item)], 'Archived'));
   reg('perplexity.sessionList.unarchive', (item) => sessionCli(['unarchive', sessionId(item)], 'Unarchived'));
   reg('perplexity.sessionList.pin', (item) => sessionCli(['pin', sessionId(item)], 'Pinned'));
@@ -782,13 +941,14 @@ function activate(context) {
   reg('perplexity.sessionList.stop', (item) => sessionCli(['stop', sessionId(item)], 'Stopped'));
   reg('perplexity.sessionList.export', async (item) => { const d = await vscode.workspace.openTextDocument({ content: await runCli(['computer', 'session', 'export', sessionId(item)], workspaceDir()), language: 'markdown' }); vscode.window.showTextDocument(d); });
   reg('perplexity.sessionList.delete', async (item) => {
-    const ok = await vscode.window.showWarningMessage(`Delete "${item && item.label}" permanently?`, { modal: true }, 'Delete');
-    if (ok === 'Delete') { await sessionCli(['delete', '--yes', sessionId(item)], 'Deleted'); await ext.store.remove(sessionId(item)); }
+    const id = sessionId(item);
+    const ok = await vscode.window.showWarningMessage(`Delete "${sessionTitle(item)}" permanently?`, { modal: true }, 'Delete');
+    if (ok === 'Delete') { await sessionCli(['delete', '--yes', id], 'Deleted'); await ext.store.remove(id); }
   });
   reg('perplexity.quoteSelection', () => ext.active() && ext.active().post({ type: 'quoteSelection' }));
 
   vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('perplexity')) ext.broadcastState(); }, null, context.subscriptions);
-  ext.store.onChange(() => {}, null, context.subscriptions);
+  ext.store.onChange(() => ext.sessions.redraw(), null, context.subscriptions); // a new chat shows up in this project's list
   if (cfg().get('archiveInactiveSessionsDays') > 0) setTimeout(() => autoArchive(ext).catch(() => {}), 15000);
 }
 

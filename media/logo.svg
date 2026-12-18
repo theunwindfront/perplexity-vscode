@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Perplexity Chat">
+  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#25C2D6"/><stop offset="1" stop-color="#0A4A66"/></linearGradient>
+  <mask id="m"><rect width="512" height="512" fill="#000"/><rect x="92" y="108" width="328" height="244" rx="62" fill="#fff"/><polygon points="150.0,330.0 268.0,352.0 158.0,436.0" fill="#fff"/><polygon points="248.0,146.0 265.7,214.3 334.0,232.0 265.7,249.7 248.0,318.0 230.3,249.7 162.0,232.0 230.3,214.3" fill="#000"/><polygon points="356.0,136.0 362.4,159.6 386.0,166.0 362.4,172.4 356.0,196.0 349.6,172.4 326.0,166.0 349.6,159.6" fill="#000"/></mask></defs>
+  <rect width="512" height="512" rx="112" fill="url(#g)"/>
+  <rect width="512" height="512" fill="#fff" mask="url(#m)"/>
+</svg>
