@@ -1,7 +1,21 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 - 2026-12-21
 
+- **Checkpoints:** the project folder is snapshotted before and after each turn, in the extension's own storage. The folder doesn't need to be a Git repository.
+- **Change review:** a card lists the files a turn changed. Keep or Undo each file or each changed block, from the card or in the editor, where changed blocks are highlighted. Undo restores the file as it was before the turn, so your own uncommitted edits are no longer lost (1.0.0 reverted to the last commit).
+- **Rewind:** put the files back to before any of your messages, and undo the rewind.
+- **Switch model mid-chat:** change model, reasoning or speed at any time. The next message continues in a copy of the session on the new settings.
+- **Questions in the chat:** answer Perplexity's questions with option buttons or text. Secret answers are not shown or saved.
+- **Approvals:** with Pause for approvals on, the chat links to the request on perplexity.ai and picks up the result once you've approved it.
+- **Project history:** the side bar also lists the sessions in this folder's Perplexity Project, including ones from the web or other devices. Add or remove any session by hand.
+- **Richer replies:** file diffs, web sources, progress notes, sub-agents, files Perplexity made and warnings.
+- **Message queue:** type the next message while a reply runs.
+- **Chat options:** plan first, pause for approvals, separate Git worktree, incognito, checkpoints and step output.
+- **More mentions:** `@problems`, `@diff`, `@selection` and `@tabs`.
+- **Custom slash commands** from `.perplexity/commands/*.md` (and `.claude/commands/`), with `$ARGUMENTS`.
+- **Find in chat** with Ctrl+F.
+- **Fixed:** renaming a session, and loading sessions from their exported transcript.
 - Contribution guide, issue forms and a pull request template.
 
 ## 1.0.0 - 2026-12-18

@@ -1,11 +1,13 @@
 // Perplexity Chat for VS Code / Antigravity, backed by the Perplexity CLI.
 // Feature set modelled on the Claude Code extension: a Sessions side bar, chats in editor tabs,
-// @-mentions, add-to-chat, fix-with actions, change review, keybindings, settings.
+// @-mentions, add-to-chat, fix-with actions, checkpoints and change review, keybindings, settings.
 const vscode = require('vscode');
 const cp = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { Checkpoints } = require('./checkpoints');
+const { Review } = require('./review');
 
 const HISTORY_KEY = 'perplexity.chats';
 const MAX_LOCAL_CHATS = 200;
@@ -14,14 +16,17 @@ let log; // OutputChannel
 const SLASH = [
   ['/new', 'Start a new chat'], ['/clear', 'Same as /new'], ['/history', 'Show chat history'],
   ['/sessions', 'Show history, optionally filtered: /sessions <text>'],
-  ['/model', 'Pick model, reasoning and speed'], ['/mode', 'Use a preset: /mode light|standard|high|ultra'],
+  ['/model', 'Pick model, reasoning and speed (works mid-chat)'], ['/mode', 'Use a preset: /mode light|standard|high|ultra'],
   ['/effort', 'Set reasoning: /effort low|medium|high|xhigh|max'], ['/speed', 'Set speed: /speed normal|fast|ultrafast'],
   ['/attach', 'Attach images or files'], ['/mic', 'Start/stop voice recording'], ['/stop', 'Stop the running answer'],
   ['/skill', 'Use a skill for the next new chat: /skill <name>'], ['/incognito', 'Toggle incognito for new chats'],
   ['/device', 'Where new chats run: /device here|cloud|<name>'], ['/web', 'Open this session on perplexity.ai'],
   ['/export', 'Open the full session transcript in an editor'], ['/usage', 'Credits used by this session'],
   ['/rename', 'Rename this session: /rename <title>'], ['/diff', "Show this session's file changes"],
-  ['/review', 'Review changed files (accept / reject)'], ['/fork', 'Fork this session into a new chat'],
+  ['/review', 'Review the files Perplexity changed (keep / undo)'], ['/keep', 'Keep all changes under review'], ['/undo', 'Undo all changes under review'],
+  ['/rewind', 'Put files back to before your last message'], ['/plan', 'Plan first: Perplexity proposes a plan before editing'],
+  ['/approvals', 'Pause for approvals: /approvals on|off'], ['/worktree', 'Start the next new chat in a Git worktree'],
+  ['/fork', 'Fork this session into a new chat'],
   ['/side', 'Ask a side question: /side <question>'], ['/pending', 'Show what this session is waiting on'],
   ['/refresh', 'Reload this session from Perplexity'], ['/tab', 'Open this chat in an editor tab'],
   ['/terminal', 'Open Perplexity CLI in a terminal'], ['/logs', 'Show extension logs'], ['/help', 'List commands'],
@@ -33,8 +38,8 @@ const workspaceDir = () => { const f = vscode.workspace.workspaceFolders; return
 const cliPath = () => cfg().get('cliPath') || 'perplexity';
 function cliEnv() { return { ...process.env, ...(cfg().get('environmentVariables') || {}) }; }
 
-function runCli(args, cwd) {
-  log.appendLine('$ perplexity ' + args.join(' '));
+function runCli(args, cwd, quiet) {
+  if (!quiet) log.appendLine('$ perplexity ' + args.join(' '));
   return new Promise((resolve, reject) => {
     cp.execFile(cliPath(), args, { cwd, env: cliEnv(), maxBuffer: 64 * 1024 * 1024 },
       (err, stdout, stderr) => (err ? reject(new Error((stderr || err.message).trim())) : resolve(stdout)));
@@ -45,6 +50,72 @@ function git(args, cwd = workspaceDir()) {
     (e, out, err) => (e ? reject(new Error((err || e.message).trim())) : resolve(out))));
 }
 const isImage = (f) => /\.(png|jpe?g|gif|webp|bmp)$/i.test(f);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const clip = (s, n) => { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n) + '\n… (truncated)' : s; };
+
+/** A step's detail arrives as text or as [{ kind: 'command'|'output', header, text }]. Make it text. */
+function detailText(d) {
+  if (!d) return '';
+  if (typeof d === 'string') return d;
+  if (Array.isArray(d)) return d.map((x) => (x && x.kind === 'command' ? '$ ' + (x.text || '') : (x && x.text) || '')).filter(Boolean).join('\n');
+  return d.text || '';
+}
+
+/** Mentions that stand for editor state rather than a file. */
+const SPECIAL_MENTIONS = [
+  ['problems', 'Errors and warnings from the Problems panel'], ['diff', 'Your uncommitted Git changes'],
+  ['selection', 'The text selected in the editor'], ['tabs', 'The list of open editor tabs'],
+];
+async function specialMention(name, ext) {
+  if (name === 'problems') {
+    const sev = ['error', 'warning', 'info', 'hint'], rows = [];
+    for (const [uri, diags] of vscode.languages.getDiagnostics()) for (const d of diags) if (d.severity <= 1) rows.push(`${vscode.workspace.asRelativePath(uri)}:${d.range.start.line + 1}: ${sev[d.severity]}: ${d.message}${d.source ? ` (${d.source})` : ''}`);
+    return `\n\nProblems reported by the editor (${rows.length}):\n${rows.slice(0, 150).join('\n') || 'none'}`;
+  }
+  if (name === 'diff') {
+    const out = await git(['diff', 'HEAD']).catch(() => git(['diff'])).catch((e) => 'Could not read the Git diff: ' + e.message);
+    return '\n\nMy uncommitted changes:\n```diff\n' + clip(out || '(no changes)', 60000) + '\n```';
+  }
+  if (name === 'selection') {
+    const ctx = await ext.editorContext();
+    if (!ctx || !ctx.selection || ctx.selection.isEmpty) return '\n\n(Nothing is selected in the editor.)';
+    const rel = vscode.workspace.asRelativePath(ctx.doc.uri), s = ctx.selection;
+    return `\n\nSelected in ${rel} lines ${s.start.line + 1}-${s.end.line + 1}:\n\`\`\`${ctx.doc.languageId}\n${clip(ctx.doc.getText(s), 80000)}\n\`\`\``;
+  }
+  if (name === 'tabs') {
+    const tabs = vscode.window.tabGroups.all.flatMap((g) => g.tabs).map((t) => t.input && t.input.uri && t.input.uri.scheme === 'file' && vscode.workspace.asRelativePath(t.input.uri)).filter(Boolean);
+    return '\n\nOpen editor tabs:\n' + ([...new Set(tabs)].join('\n') || 'none');
+  }
+  return null;
+}
+
+/**
+ * Custom slash commands: Markdown files in .perplexity/commands (project or home) or .claude/commands.
+ * The file name is the command; "$ARGUMENTS" in the body is replaced by what follows the command.
+ */
+let customCache = { at: 0, list: [] };
+function customCommands() {
+  if (Date.now() - customCache.at < 3000) return customCache.list;
+  const dirs = [], root = workspaceDir();
+  if (root) dirs.push(path.join(root, '.perplexity', 'commands'), path.join(root, '.claude', 'commands'));
+  dirs.push(path.join(os.homedir(), '.perplexity', 'commands'));
+  const list = [], seen = new Set(SLASH.map(([c]) => c));
+  for (const dir of dirs) {
+    let names = []; try { names = fs.readdirSync(dir); } catch { continue; }
+    for (const n of names.sort()) {
+      if (!/^[\w-]+\.md$/.test(n)) continue;
+      const cmd = '/' + n.slice(0, -3).toLowerCase(); if (seen.has(cmd)) continue; seen.add(cmd);
+      try {
+        let body = fs.readFileSync(path.join(dir, n), 'utf8'), desc = '';
+        const fm = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(body);
+        if (fm) { body = body.slice(fm[0].length); desc = ((/^description:\s*(.+)$/m.exec(fm[1]) || [])[1] || '').replace(/^["']|["']$/g, ''); }
+        list.push({ cmd, desc: desc || body.trim().split('\n')[0].replace(/^#+\s*/, '').slice(0, 80), body: body.trim() });
+      } catch { /* unreadable: skip */ }
+    }
+  }
+  customCache = { at: Date.now(), list };
+  return list;
+}
 
 /** Text reference for an editor selection, like Claude's @file#L1-5. */
 function mentionFor(editor) {
@@ -56,13 +127,17 @@ function mentionFor(editor) {
 }
 
 /** Expand @path and @path#L1-5 mentions into attached code blocks. */
-async function expandMentions(text) {
+async function expandMentions(text, ext) {
   const root = workspaceDir();
-  if (!root) return '';
   const seen = new Set(); let out = '';
+  for (const m of text.matchAll(/(?:^|\s)@(problems|diff|selection|tabs)\b(?![./\\\w-])/g)) {
+    if (seen.has('@' + m[1])) continue; seen.add('@' + m[1]);
+    out += (await specialMention(m[1], ext)) || '';
+  }
+  if (!root) return out;
   for (const raw of text.matchAll(/(?:^|\s)@([\w./\\-]+)(?:#L(\d+)(?:-(\d+))?)?/g)) {
     const m = [...raw]; if (!m[2]) m[1] = m[1].replace(/[.,;:!?)]+$/, '');
-    const key = m[1] + (m[2] || ''); if (seen.has(key)) continue; seen.add(key);
+    const key = m[1] + (m[2] || ''); if (seen.has(key) || seen.has('@' + m[1])) continue; seen.add(key);
     const abs = path.resolve(root, m[1]);
     try {
       const st = fs.statSync(abs);
@@ -96,6 +171,13 @@ class Store {
   set selection(v) { this.context.globalState.update('perplexity.selection', v); }
   get incognito() { return this.context.globalState.get('perplexity.incognito', false); }
   set incognito(v) { this.context.globalState.update('perplexity.incognito', v); }
+  /** Sessions added to, or hidden from, this project's list by hand: { add: [ids], hide: [ids] } */
+  get links() { return this.context.workspaceState.get('perplexity.projectLinks', { add: [], hide: [] }); }
+  async link(id, inProject) {
+    const l = this.links, add = new Set(l.add), hide = new Set(l.hide);
+    if (inProject) { add.add(id); hide.delete(id); } else { hide.add(id); add.delete(id); }
+    await this.context.workspaceState.update('perplexity.projectLinks', { add: [...add], hide: [...hide] }); this.emitter.fire();
+  }
   get showAll() { return this.context.workspaceState.get('perplexity.showAllSessions', false); }
   set showAll(v) { this.context.workspaceState.update('perplexity.showAllSessions', v); }
 }
@@ -105,6 +187,7 @@ class ChatHost {
   constructor(ext, webview, kind, panel) {
     this.ext = ext; this.webview = webview; this.kind = kind; this.panel = panel;
     this.chat = null; this.proc = null; this.attachments = []; this.rec = null; this.nextSkill = ''; this.voicePending = false;
+    this.queue = []; this.planFirst = false; this.worktree = false; this.disposed = false; this.watching = false; this.lastRewind = null; this.switching = null;
     const media = vscode.Uri.joinPath(ext.context.extensionUri, 'media');
     webview.options = { enableScripts: true, localResourceRoots: [media] };
     webview.html = this.html(media);
@@ -135,11 +218,13 @@ class ChatHost {
   <div class="cwrap">
   <div id="slash" class="pop hidden"></div>
   <div id="picker" class="pop hidden"></div>
+  <div id="opts" class="pop hidden"></div>
   <form id="composer">
+    <div id="queue" class="hidden"></div>
     <div id="chips"></div>
     <textarea id="input" rows="1" aria-label="Message"></textarea>
     <div class="bar">
-      <div class="tools">${b('attach', 'attach', 'Attach images or files')}${b('mention', 'at', 'Mention a file')}${b('ctx', 'filecode', 'Include the open file or selection', 'ib', 'aria-pressed="false"')}${b('mic', 'mic', 'Record a voice message')}
+      <div class="tools">${b('attach', 'attach', 'Attach images or files')}${b('mention', 'at', 'Mention a file')}${b('ctx', 'filecode', 'Include the open file or selection', 'ib', 'aria-pressed="false"')}${b('mic', 'mic', 'Record a voice message')}${b('optsBtn', 'sliders', 'Chat options')}
         <button type="button" id="modelBtn" class="pill" title="Model, reasoning, speed"><span id="modelLabel">Default</span></button></div>
       <div class="go">${b('stop', 'stop', 'Stop', 'round stop hidden')}<button type="submit" id="send" class="round" data-icon="send" title="Send" aria-label="Send"></button></div>
     </div>
@@ -180,14 +265,34 @@ class ChatHost {
     } catch (e) { log.appendLine('session model: ' + e.message); }
   }
 
+  /** The picker choice shown for this chat: a pending switch, else what the chat runs on, else the shared choice. */
+  selectionFor() { const c = this.chat; return (c && c.threadId && (c.pendingModel || c.sel)) || this.store.selection; }
+  /** If the picker was changed for this chat, the model its next message will switch to. */
+  pendingSwitch() {
+    const c = this.chat; if (!c || !c.threadId || !c.pendingModel) return null;
+    const next = this.ext.describeModel(c.pendingModel, true);
+    return c.model && sameModel(next, c.model) ? null : next;
+  }
+  /** Change the model. In a chat that already has a session, the change applies from the next message. */
+  setModel(selection) {
+    this.store.selection = selection; // new chats use it too
+    const c = this.chat;
+    if (c && c.threadId) { c.pendingModel = selection; if (!this.pendingSwitch()) delete c.pendingModel; }
+    this.ext.broadcastState();
+  }
+
   sendState() {
-    const c = cfg();
-    this.post({ type: 'state', selection: this.store.selection, models: this.ext.models, slash: SLASH,
+    const c = cfg(), sw = this.pendingSwitch();
+    this.post({ type: 'state', selection: this.selectionFor(), models: this.ext.models,
+      slash: SLASH.concat(customCommands().map((x) => [x.cmd, x.desc || 'Custom command', 'custom'])), specials: SPECIAL_MENTIONS,
       attachments: this.attachments.map((f) => ({ name: path.basename(f), image: isImage(f) })),
       recording: !!this.rec, incognito: this.store.incognito, skill: this.nextSkill, busy: !!(this.proc || this.sending),
       activeFile: this.ext.activeFileLabel(), project: workspaceDir() ? path.basename(workspaceDir()) : '',
       title: this.title(), hasSession: !!(this.chat && this.chat.threadId), url: this.chat && this.chat.url,
-      modelInfo: this.ext.describeModel(), chatModel: (this.chat && this.chat.threadId && this.chat.model) || null,
+      modelInfo: this.ext.describeModel(), chatModel: (this.chat && this.chat.threadId && this.chat.model) || null, switchTo: sw,
+      review: this.ext.review ? this.ext.review.pending() : [], queue: this.queue.map((q) => q.display || q.text || '(attachment)'),
+      options: { plan: this.planFirst, worktree: this.worktree, approvals: c.get('onInteraction') === 'fail', incognito: this.store.incognito,
+        checkpoints: c.get('checkpoints') !== false, canCheckpoint: !!this.ext.checkpoints, stepOutput: c.get('stepOutput') !== false },
       settings: { ctrlEnter: c.get('useCtrlEnterToSend'), escStops: c.get('escapeStopsPerplexity'), timestamps: c.get('showMessageTimestamps'),
         scrollOnSend: c.get('scrollToBottomOnSend'), focusView: c.get('focusView'), attachOpenFile: c.get('attachOpenFile'), showModel: c.get('showModelInChat'), width: c.get('transcriptWidth') } });
   }
@@ -211,12 +316,20 @@ class ChatHost {
         case 'pasteImage': return this.pasteImage(m.dataUrl);
         case 'removeAttachment': this.attachments.splice(m.index, 1); return this.sendState();
         case 'mic': return await this.toggleMic();
-        case 'setModel': this.store.selection = m.selection; return this.ext.broadcastState();
+        case 'setModel': return this.setModel(m.selection);
+        case 'answer': return await this.answerAsk(m.ask, m.answers || []);
+        case 'approvePlan': this.planFirst = false; this.sendState(); return await this.send('Go ahead and carry out the plan.', false);
+        case 'unqueue': this.queue.splice(m.index, 1); return this.sendState();
+        case 'option': return await this.setOption(m.key, m.value);
+        case 'rewind': return await this.rewind(m.index);
+        case 'undoRewind': return await this.undoRewind();
+        case 'watch': return this.watchPending();
+        case 'fileAction': return await this.fileAction(m);
         case 'loadModels': await this.ext.loadModels(); return this.sendState();
         case 'mentionSearch': return await this.mentionSearch(m.query);
         case 'pickMention': return await this.pickMention();
         case 'review': return await this.ext.reviewChanges();
-        case 'refresh': return await this.refresh();
+        case 'refresh': return await this.pullAnswer();
         case 'insert': {
           const ed = await this.ext.targetEditor();
           if (ed) await ed.edit((e) => e.replace(ed.selection, m.text)); else vscode.window.showWarningMessage('Open a file first, then insert the code.');
@@ -271,14 +384,124 @@ class ChatHost {
     const md = await runCli(['computer', 'session', 'export', id], workspaceDir());
     this.chat.messages = parseTranscript(md); await this.store.save(this.chat); this.load(this.chat);
   }
+  /** Fetch the latest reply from Perplexity into the last message, keeping steps, file lists and cards. */
+  async pullAnswer() {
+    const chat = this.chat, id = chat && chat.threadId; if (!id) return false;
+    const remote = parseTranscript(await runCli(['computer', 'session', 'export', id], workspaceDir()));
+    const last = [...remote].reverse().find((m) => m.role === 'assistant' && m.text);
+    const mine = [...chat.messages].reverse().find((m) => m.role === 'assistant');
+    if (!last || !mine) { if (!mine) await this.refresh(); return false; }
+    const changed = mine.text !== last.text;
+    mine.text = last.text; if (!(mine.steps || []).length && last.steps) mine.steps = last.steps;
+    await this.store.save(chat); if (this.chat === chat) this.load(chat);
+    return changed;
+  }
+
+  // ---------- questions and approvals
+  /** Reply to a question Perplexity asked. The reply goes in as the next message of the session. */
+  async answerAsk(askId, answers) {
+    const chat = this.chat; if (!chat) return;
+    let ask = null; for (const m of chat.messages) for (const a of m.asks || []) if (a.id === askId) ask = a;
+    if (!ask) return;
+    const qs = ask.questions || [], rows = answers.map((v, i) => ({ q: qs[i] || {}, v: String(v || '').trim() })).filter((r) => r.v);
+    if (!rows.length) return;
+    const masked = rows.some((r) => r.q.masked);
+    // One question: send the bare answer, as the CLI expects. Several: label each answer with its question.
+    const text = rows.length === 1 ? rows[0].v : rows.map((r) => `${r.q.prompt || 'Answer'}: ${r.v}`).join('\n');
+    const display = rows.map((r) => (rows.length > 1 ? (r.q.prompt || 'Answer') + ': ' : '') + (r.q.masked ? '••••••' : r.v)).join('\n');
+    ask.state = 'answered'; ask.reply = display;
+    return this.send(text, false, { display, noExpand: true, secret: masked });
+  }
+  /**
+   * An approval can only be granted on perplexity.ai. While one is open, check now and then whether it was
+   * settled there, and bring the reply into the chat once the session finishes.
+   */
+  async watchPending() {
+    const chat = this.chat, id = chat && chat.threadId;
+    if (!id || this.watching) return;
+    this.watching = true;
+    const open = () => chat.messages.flatMap((m) => m.asks || []).filter((a) => a.state === 'open');
+    try {
+      const until = Date.now() + 30 * 60000; let settled = false;
+      while (!this.disposed && this.chat === chat && !this.proc && !this.sending && Date.now() < until) {
+        let p; try { p = JSON.parse(await runCli(['computer', 'session', 'pending', '--json', id], workspaceDir(), true)); } catch (e) { log.appendLine('pending: ' + e.message); await sleep(8000); continue; }
+        if (!p.pending && !settled) { settled = true; open().forEach((a) => { a.state = 'settled'; }); this.post({ type: 'status', text: 'Settled on the web. Waiting for Perplexity to finish…' }); this.load(chat); this.post({ type: 'busy', busy: true }); }
+        if (settled && !ACTIVE.test(p.status || '')) { await this.pullAnswer(); break; }
+        if (!settled && !open().length) break; // answered some other way
+        await sleep(settled ? 4000 : 6000);
+      }
+    } finally {
+      this.watching = false;
+      if (!this.disposed && !this.proc && !this.sending) { this.post({ type: 'busy', busy: false }); this.post({ type: 'status', text: '' }); await this.store.save(chat); this.ext.sessions.refresh(); }
+    }
+  }
+
+  // ---------- options, checkpoints, review
+  async setOption(key, value) {
+    const say = (t) => this.post({ type: 'status', text: t });
+    switch (key) {
+      case 'plan': this.planFirst = !!value; say(value ? 'Plan first is on: Perplexity proposes a plan and waits for your go-ahead.' : 'Plan first is off.'); break;
+      case 'worktree': this.worktree = !!value; say(value ? 'The next new chat starts in its own Git worktree.' : ''); break;
+      case 'approvals': await cfg().update('onInteraction', value ? 'fail' : 'deny', vscode.ConfigurationTarget.Global);
+        say(value ? 'Perplexity now pauses when it needs approval. You approve on perplexity.ai and the chat picks up the result.' : 'Approval requests are declined automatically so the turn keeps going.'); break;
+      case 'incognito': this.store.incognito = !!value; return this.ext.broadcastState();
+      case 'checkpoints': await cfg().update('checkpoints', !!value, vscode.ConfigurationTarget.Global); break;
+      case 'stepOutput': await cfg().update('stepOutput', !!value, vscode.ConfigurationTarget.Global); break;
+    }
+    this.sendState();
+  }
+  async fileAction(m) {
+    const rv = this.ext.review; if (!rv) return;
+    const msg = this.chat && this.chat.messages[m.index], rel = m.path;
+    switch (m.action) {
+      case 'diff':
+        if (rv.has(rel)) return rv.openDiff(rel);
+        if (msg && msg.cp) return rv.openSnapshotDiff(rel, msg.cp.before, msg.cp.after);
+        return this.openFile(rel);
+      case 'keep': return rv.keepFile(rel);
+      case 'undo': return rv.undoFile(rel);
+      case 'keepAll': return Promise.all((m.paths || []).map((p) => rv.keepFile(p)));
+      case 'undoAll': return this.ext.undoFiles((m.paths || []).filter((p) => rv.has(p)));
+    }
+  }
+  /** Put the project's files back the way they were before message `index` was sent. */
+  async rewind(index) {
+    const cps = this.ext.checkpoints, chat = this.chat; if (!chat) return;
+    const users = chat.messages.map((x, i) => ({ x, i })).filter((r) => r.x.role === 'user' && r.x.cp);
+    const target = index == null ? users[users.length - 1] : users.find((r) => r.i === index);
+    if (!cps || !target) throw new Error('There is no checkpoint for that message.');
+    if (this.proc || this.sending) throw new Error('Stop the running answer first.');
+    await vscode.workspace.saveAll(false); // unsaved edits belong in the "before rewind" snapshot too
+    const now = await cps.snapshot('before rewind'); if (!now) throw new Error('Could not save the current state, so nothing was changed.');
+    const files = await cps.changed(target.x.cp, now);
+    if (!files.length) return this.post({ type: 'info', text: 'Nothing to rewind: the files already match that point.' });
+    const names = files.slice(0, 8).map((f) => f.path).join('\n') + (files.length > 8 ? `\n… and ${files.length - 8} more` : '');
+    const ok = await vscode.window.showWarningMessage(`Rewind ${files.length} file${files.length === 1 ? '' : 's'} to before this message?`,
+      { modal: true, detail: `${names}\n\nEvery change made to these files since then is undone, including edits you made yourself. The conversation is kept. You can undo the rewind afterwards.` }, 'Rewind files');
+    if (ok !== 'Rewind files') return;
+    const reviewBefore = this.ext.review ? { ...this.ext.review.state } : null;
+    await cps.restore(target.x.cp, files.map((f) => f.path));
+    if (this.ext.review) await this.ext.review.forget(files.map((f) => f.path));
+    this.lastRewind = { undo: now, to: target.x.cp, review: reviewBefore };
+    this.post({ type: 'rewound', count: files.length });
+  }
+  async undoRewind() {
+    const cps = this.ext.checkpoints, r = this.lastRewind; if (!cps || !r) return;
+    const files = await cps.changed(r.to, r.undo);
+    await cps.restore(r.undo, files.map((f) => f.path));
+    if (this.ext.review && r.review) { await this.ext.review.save({ ...r.review, ...this.ext.review.state }); await this.ext.review.settle(Object.keys(r.review)); }
+    this.lastRewind = null;
+    this.post({ type: 'info', text: `Rewind undone: ${files.length} file${files.length === 1 ? '' : 's'} restored.` });
+  }
 
   async showHistory(search) {
-    const local = this.store.chats.map((c) => ({ id: c.id, title: c.title, updated: c.updatedAt, source: 'local', model: c.model && c.model.label }))
+    const hidden = new Set(this.store.links.hide);
+    const local = this.store.chats.filter((c) => !hidden.has(c.threadId || c.id)).map((c) => ({ id: c.id, title: c.title, updated: c.updatedAt, source: 'local', model: c.model && c.model.label }))
       .filter((c) => !search || (c.title || '').toLowerCase().includes(search.toLowerCase()));
     this.post({ type: 'history', local, remote: null, loading: true });
     const remote = await this.ext.listSessions(search).catch((e) => { this.post({ type: 'error', text: 'Could not list sessions: ' + e.message }); return []; });
     const ids = new Set(this.store.chats.flatMap((c) => [c.id, c.threadId]));
-    this.post({ type: 'history', local, remote: remote.filter((r) => !ids.has(r.id)).map((t) => ({ id: t.id, title: t.title, updated: t.updated_at, status: t.status, source: 'remote', here: !!t.here })), loading: false });
+    this.post({ type: 'history', local, remote: remote.filter((r) => !ids.has(r.id)).map((t) => ({ id: t.id, title: t.title, updated: t.updated_at, status: t.status, source: 'remote', here: !!t.inProject })), loading: false });
   }
 
   async mentionSearch(q) {
@@ -342,7 +565,7 @@ class ChatHost {
   async slash(cmd, arg) {
     const id = this.chat && this.chat.threadId;
     const need = () => { if (!id) throw new Error('Send a message first, so there is a Perplexity session.'); return id; };
-    const setSel = (s) => { this.store.selection = { ...this.store.selection, ...s }; this.ext.broadcastState(); };
+    const setSel = (s) => this.setModel({ ...this.selectionFor(), ...s });
     const show = async (content, language) => vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ content, language }), { preview: true });
     switch (cmd) {
       case '/new': case '/clear': return this.newChat();
@@ -362,11 +585,17 @@ class ChatHost {
       case '/export': return show(await runCli(['computer', 'session', 'export', need()], workspaceDir()), 'markdown');
       case '/diff': return show(await runCli(['computer', 'session', 'diff', need()], workspaceDir()), 'diff');
       case '/review': return this.ext.reviewChanges();
+      case '/keep': return this.ext.review && this.ext.review.keepAll();
+      case '/undo': return this.ext.undoFiles();
+      case '/rewind': return this.rewind(null);
+      case '/plan': return this.setOption('plan', arg ? /^(on|yes|true)$/i.test(arg) : !this.planFirst);
+      case '/approvals': return this.setOption('approvals', arg ? /^(on|yes|true)$/i.test(arg) : cfg().get('onInteraction') !== 'fail');
+      case '/worktree': return this.setOption('worktree', !this.worktree);
       case '/usage': return this.post({ type: 'info', text: (await runCli(['computer', 'session', 'usage', need()], workspaceDir())).trim() });
       case '/pending': return this.post({ type: 'info', text: (await runCli(['computer', 'session', 'pending', need()], workspaceDir())).trim() || 'Nothing pending.' });
       case '/refresh': return this.refresh();
       case '/rename': if (!arg) throw new Error('Use /rename <title>');
-        if (id) await runCli(['computer', 'session', 'rename', id, arg], workspaceDir());
+        if (id) await runCli(['computer', 'session', 'rename', '--title', arg, id], workspaceDir());
         this.chat.title = arg; await this.store.save(this.chat); this.load(this.chat); return this.ext.sessions.refresh();
       case '/fork': { need(); const prev = this.chat; this.chat = { id: 'local-' + Date.now(), threadId: null, forkOf: id, title: 'Fork of ' + prev.title, messages: [...prev.messages] }; this.load(this.chat);
         this.post({ type: 'status', text: 'Forked. Your next message starts the fork.' }); return; }
@@ -378,9 +607,14 @@ class ChatHost {
       case '/tab': return this.ext.openInTab(this.chat, vscode.ViewColumn.Beside);
       case '/terminal': return this.ext.openTerminal(id);
       case '/logs': return log.show();
-      case '/help': return this.post({ type: 'info', text: SLASH.map(([c, d]) => `${c.padEnd(11)} ${d}`).join('\n') +
-        '\n\n@file or @file#L1-5 attaches a file. Paste images into the box. Ctrl+Alt+Up/Down jumps between prompts.' });
-      default: throw new Error(`Unknown command ${cmd}. Type /help.`);
+      case '/help': return this.post({ type: 'info', text: SLASH.concat(customCommands().map((x) => [x.cmd, x.desc + ' (custom)'])).map(([c, d]) => `${c.padEnd(11)} ${d}`).join('\n') +
+        '\n\n@file or @file#L1-5 attaches a file. @problems, @diff, @selection and @tabs attach editor state.\nPaste images into the box. Ctrl+Alt+Up/Down jumps between prompts. Ctrl+F searches the chat.\nYour own commands: add Markdown files to .perplexity/commands/ (use $ARGUMENTS for what you type after the command).' });
+      default: {
+        const custom = customCommands().find((x) => x.cmd === cmd);
+        if (!custom) throw new Error(`Unknown command ${cmd}. Type /help.`);
+        const body = /\$ARGUMENTS/.test(custom.body) ? custom.body.replace(/\$ARGUMENTS/g, () => arg) : custom.body + (arg ? '\n\n' + arg : '');
+        return this.send(body, false, { display: (cmd + ' ' + arg).trim() });
+      }
     }
   }
 
@@ -401,121 +635,276 @@ class ChatHost {
   }
 
   // ---------- send a turn
-  async send(text, includeContext) {
+  /**
+   * opts.display: text to show for the message instead of the prompt; opts.noExpand: send the text as is;
+   * opts.secret: never keep the prompt (a masked answer); opts.files / opts.voice: taken from the queue.
+   */
+  async send(text, includeContext, opts = {}) {
     text = (text || '').trim();
-    if (this.proc) return;
-    const files = this.attachments.splice(0);
-    const voice = this.voicePending; this.voicePending = false;
+    if (this.proc || this.sending) { // busy: line the message up, it goes out when this turn is done
+      const files = opts.files || this.attachments.splice(0);
+      if (!text && !files.length) return;
+      this.queue.push({ ...opts, text, includeContext, files, voice: opts.voice !== undefined ? opts.voice : this.voicePending });
+      this.voicePending = false;
+      return this.sendState();
+    }
+    const files = opts.files || this.attachments.splice(0);
+    const voice = opts.voice !== undefined ? opts.voice : this.voicePending; this.voicePending = false;
     if (!text && !files.length) return;
-    if (cfg().get('autosave')) await vscode.workspace.saveAll(false);
-    let prompt = text + (await expandMentions(text)) + (await this.contextBlock(includeContext));
+    this.sending = true; this.stopped = false;
+    let prepared;
+    try { prepared = await this.prepare(text, includeContext, files, voice, opts); }
+    catch (e) { this.sending = false; this.post({ type: 'busy', busy: false }); this.post({ type: 'status', text: '' }); this.sendState(); throw e; }
+    if (prepared) this.run(prepared);
+  }
+
+  /** Build the prompt and the command line, show the message, and take the "before" checkpoint. */
+  async prepare(text, includeContext, files, voice, opts) {
+    const c = cfg(), cwd = workspaceDir();
+    if (c.get('autosave')) await vscode.workspace.saveAll(false);
+    let prompt = opts.noExpand ? text : text + (await expandMentions(text, this.ext)) + (await this.contextBlock(includeContext));
     if (voice) prompt = 'The attached .wav file is my voice message. Transcribe it (show the transcript first, in one quoted line), then do what it asks.' + (prompt ? '\n\n' + prompt : '');
     else if (!prompt) prompt = 'See the attached file(s).';
-    const shown = (voice ? '[voice message] ' : '') + text + (files.length ? `\n[attached: ${files.map((f) => path.basename(f)).join(', ')}]` : '') + (includeContext ? '\n[+ editor context]' : '');
+    const plan = this.planFirst && !opts.noExpand;
+    if (plan) prompt = PLAN_NOTE + '\n\n' + prompt;
+    const shown = (voice ? '[voice message] ' : '') + (opts.display !== undefined ? opts.display : text) + (files.length ? `\n[attached: ${files.map((f) => path.basename(f)).join(', ')}]` : '') +
+      (includeContext ? '\n[+ editor context]' : '') + (plan ? '\n[plan first]' : '');
 
-    if (!this.chat) this.chat = { id: 'local-' + Date.now(), threadId: null, title: (text || 'Voice message').slice(0, 60), messages: [] };
-    const now = new Date().toISOString();
-    if (!this.chat.threadId) { await this.ext.loadModels(); if (!this.chat.forkOf) this.chat.model = this.ext.describeModel(); }
-    this.chat.messages.push({ role: 'user', text: shown, at: now });
-    const answer = { role: 'assistant', text: '', steps: [], at: now, model: (this.chat.model && this.chat.model.label) || '' };
-    this.chat.messages.push(answer);
-    this.sending = true;
-    this.load(this.chat);
+    if (!this.chat) this.chat = { id: 'local-' + Date.now(), threadId: null, title: (opts.display || text || 'Voice message').slice(0, 60), messages: [] };
+    const chat = this.chat, now = new Date().toISOString(), fresh = !chat.threadId;
+    await this.ext.loadModels();
+    if (fresh && !chat.forkOf) { chat.model = this.ext.describeModel(); chat.sel = { ...this.store.selection }; }
+    const sw = fresh ? null : this.pendingSwitch(); // the model was changed mid-chat
+    const user = { role: 'user', text: shown, at: now };
+    const answer = { role: 'assistant', text: '', steps: [], at: now, model: (sw || chat.model || {}).label || '' };
+    if (plan) answer.plan = true;
+    chat.messages.push(user, answer);
+    this.load(chat);
+    this.post({ type: 'busy', busy: true });
 
-    const c = cfg(), cwd = workspaceDir();
     const args = ['computer', 'exec', '--json', '--usage', '--on-interaction', c.get('onInteraction') || 'deny'];
-    const fresh = !this.chat.threadId;
-    if (cwd && fresh && c.get('device') !== 'cloud') args.push('-C', cwd); // a resumed session keeps its folder
-    if (!fresh) args.push('--resume', this.chat.threadId);
+    if (c.get('stepOutput') !== false) args.push('--verbose=2');
+    if (cwd && (fresh || sw) && c.get('device') !== 'cloud') args.push('-C', cwd); // a resumed session keeps its folder
+    if (sw) {
+      // A session can't change model, so the chat carries on in a copy of it that runs on the new one.
+      args.push('--fork', chat.threadId, ...this.ext.modelArgs(chat.pendingModel, true));
+      this.switching = { from: chat.threadId, model: sw, sel: { ...chat.pendingModel }, done: false };
+    } else if (!fresh) args.push('--resume', chat.threadId);
     else {
-      await this.ext.loadModels();
-      if (this.chat.forkOf) { args.push('--fork', this.chat.forkOf); delete this.chat.forkOf; }
+      if (chat.forkOf) { args.push('--fork', chat.forkOf); delete chat.forkOf; }
       args.push(...this.ext.modelArgs());
       if (c.get('device') && !args.includes('--fork')) args.push('--device', c.get('device'));
       if (this.nextSkill) { args.push('--skill', this.nextSkill); this.nextSkill = ''; }
       if (this.store.incognito) args.push('--incognito');
+      if (this.worktree && !args.includes('--fork') && c.get('device') !== 'cloud') { args.push('--worktree'); this.worktree = false; }
     }
     for (const f of files) args.push('--attach', f);
     args.push('-');
 
+    // Checkpoint: remember what the project looks like before Perplexity touches it.
+    const cps = c.get('checkpoints') !== false ? this.ext.checkpoints : null;
+    let before = null;
+    if (cps) {
+      this.post({ type: 'status', text: 'Saving a checkpoint…' });
+      before = await cps.snapshot('before: ' + this.title());
+      if (before) user.cp = before; else if (!this.ext.warnedCheckpoints) { this.ext.warnedCheckpoints = true; this.post({ type: 'info', text: 'Checkpoints are unavailable here' + (cps.broken ? ' (' + cps.broken + ')' : '') + ', so changes can be reviewed with Git only.' }); }
+    }
+    if (this.stopped) { // stopped while preparing
+      answer.text = '(Stopped before it started.)'; this.sending = false; this.switching = null;
+      this.post({ type: 'busy', busy: false }); this.post({ type: 'status', text: '' }); this.load(chat); this.flushQueue(false);
+      return null;
+    }
+    return { args, prompt, answer, user, before, cps, cwd, secret: !!opts.secret };
+  }
+
+  run({ args, prompt, answer, before, cps, cwd }) {
     log.appendLine('$ perplexity ' + args.join(' '));
-    this.post({ type: 'busy', busy: true }); this.post({ type: 'status', text: 'Thinking…' });
-    let headBefore = null; try { headBefore = cwd ? await git(['status', '--porcelain'], cwd) : null; } catch {}
+    this.post({ type: 'status', text: 'Thinking…' });
     const proc = cp.spawn(cliPath(), args, { cwd, env: cliEnv() });
-    this.proc = proc; this.ext.updateContext();
-    proc.stdin.end(prompt);
-    let buf = '', stderr = ''; this.lastError = '';
+    this.proc = proc; this.ext.updateContext(); this.sendState();
+    proc.stdin.on('error', () => {}); proc.stdin.end(prompt);
+    let buf = '', stderr = '', exited = false; this.lastError = ''; this.lastErrorCode = '';
     const items = new Map();
-    const push = () => { answer.text = [...items.values()].join('\n\n'); this.post({ type: 'stream', text: answer.text, steps: answer.steps }); };
+    const push = () => { answer.text = [...items.values()].join('\n\n'); this.post({ type: 'stream', msg: answer }); };
     proc.stdout.on('data', (d) => {
       buf += d; let i;
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
         if (!line) continue;
         let ev; try { ev = JSON.parse(line); } catch { continue; }
-        this.handleEvent(ev, items, answer, push);
+        try { this.handleEvent(ev, items, answer, push); } catch (e) { log.appendLine('event: ' + (e.stack || e)); }
       }
     });
     proc.stderr.on('data', (d) => { stderr += d; log.append(String(d)); });
-    proc.on('error', (e) => { this.sending = false; this.post({ type: 'error', text: 'Could not start the perplexity CLI: ' + e.message }); });
-    proc.on('close', async (code) => {
-      this.proc = null; this.sending = false; this.ext.updateContext();
-      if (!answer.text && code !== 0) answer.text = '(No answer. ' + (this.lastError || stderr.trim() || 'exit code ' + code) + ')';
-      this.post({ type: 'busy', busy: false });
-      await this.store.save(this.chat); this.load(this.chat); this.ext.sessions.refresh();
+    const finish = async (code, startError) => {
+      if (exited) return; exited = true;
+      this.proc = null; this.ext.updateContext();
+      const chat = this.chat, asks = (answer.asks || []).filter((a) => a.state === 'open');
+      if (startError) this.post({ type: 'error', text: 'Could not start the perplexity CLI: ' + startError.message + '. Check the perplexity.cliPath setting.' });
+      if (!answer.text && code !== 0 && !asks.length) answer.text = '(No answer. ' + (this.lastError || stderr.trim().split('\n').pop() || (startError ? startError.message : 'exit code ' + code)) + ')';
       try {
-        const after = cwd ? await git(['status', '--porcelain'], cwd) : null;
-        if (after !== null && after !== headBefore && after.trim()) this.post({ type: 'changes', count: after.trim().split('\n').length });
-      } catch {}
-      if (!this.panel.visible) {
-        vscode.window.showInformationMessage(`Perplexity finished: ${this.title()}`, 'Show').then((b) => b && this.reveal());
+        if (before && cps) {
+          this.post({ type: 'status', text: 'Checking what changed…' });
+          const after = await cps.snapshot('after: ' + this.title());
+          const changed = after ? await cps.changed(before, after) : [];
+          if (changed.length) { answer.files = changed.slice(0, 300); answer.cp = { before, after }; if (this.ext.review) await this.ext.review.add(before, changed); }
+        }
+        const sw = this.switching;
+        if (sw && sw.done) await this.finishSwitch(sw, chat);
+      } catch (e) { log.appendLine('after turn: ' + (e.stack || e)); }
+      this.switching = null; this.sending = false;
+      this.post({ type: 'busy', busy: false });
+      await this.store.save(chat); if (this.chat === chat) this.load(chat); this.ext.sessions.refresh();
+      if (!this.disposed && !this.panel.visible) {
+        const what = asks.length ? 'Perplexity needs your input' : 'Perplexity finished';
+        vscode.window.showInformationMessage(`${what}: ${this.title()}`, 'Show').then((b) => b && this.reveal());
       }
-    });
+      // An approval or sign-in is waiting on perplexity.ai: follow it from here.
+      if (asks.some((a) => a.kind !== 'questions') && this.chat === chat) this.watchPending();
+      this.flushQueue(code === 0 && !this.stopped);
+    };
+    proc.on('error', (e) => finish(-1, e));
+    proc.on('close', (code) => finish(code));
+  }
+
+  /** After a turn: send the next queued message, or hand the queue back if the turn did not end well. */
+  flushQueue(ok) {
+    if (!this.queue.length) return this.sendState();
+    if (ok && !this.disposed) {
+      const next = this.queue.shift(); this.sendState();
+      return this.send(next.text, next.includeContext, next).catch((e) => { log.appendLine('queue: ' + (e.stack || e)); this.post({ type: 'error', text: String(e.message || e) }); });
+    }
+    const back = this.queue.splice(0).filter((q) => !q.secret);
+    this.attachments.push(...back.flatMap((q) => q.files || []));
+    this.sendState();
+    if (back.length) { this.post({ type: 'insertText', text: back.map((q) => q.text).filter(Boolean).join('\n\n') }); this.post({ type: 'status', text: 'Queued messages were put back in the box.' }); }
+  }
+
+  /** The chat moved to a copy of its session on another model: tidy up the old one. */
+  async finishSwitch(sw, chat) {
+    await this.store.remove(sw.from); // the chat is saved again under its new session id
+    try { await runCli(['computer', 'session', 'rename', '--title', chat.title, chat.threadId], workspaceDir()); } catch (e) { log.appendLine('rename after model switch: ' + e.message); }
+    if (cfg().get('archiveSessionAfterModelSwitch') !== false) {
+      try { await runCli(['computer', 'session', 'archive', sw.from], workspaceDir()); } catch (e) { log.appendLine('archive after model switch: ' + e.message); }
+    }
   }
 
   reveal() { this.panel.reveal(); }
 
   handleEvent(ev, items, answer, push) {
     const s = (t) => this.post({ type: 'status', text: t });
+    const chat = this.chat;
     switch (ev.type) {
-      case 'session.started':
-        if (ev.thread_id) { if (!this.chat.threadId) this.chat.id = ev.thread_id; this.chat.threadId = ev.thread_id; this.chat.url = ev.web_url; this.sendState(); }
+      case 'session.started': {
+        if (!ev.thread_id) break;
+        const sw = this.switching;
+        if (sw && !sw.done && ev.thread_id !== sw.from) { // the copy on the new model exists now
+          sw.done = true; chat.model = sw.model; chat.sel = sw.sel; delete chat.pendingModel;
+          const at = Math.max(0, chat.messages.indexOf(answer) - 1);
+          chat.messages.splice(at, 0, { role: 'note', text: 'Model changed to ' + sw.model.label, at: new Date().toISOString() });
+          chat.id = chat.threadId = ev.thread_id; chat.url = ev.web_url;
+          this.load(chat);
+        } else {
+          if (!chat.threadId) chat.id = ev.thread_id;
+          chat.threadId = ev.thread_id; chat.url = ev.web_url; this.sendState();
+        }
+        if (ev.working_directory) chat.cwd = ev.working_directory;
         break;
+      }
       case 'item.started': case 'item.updated': case 'item.completed': {
         const it = ev.item || {};
-        if (it.kind === 'answer_markdown') { items.set(it.id, it.markdown || ''); push(); }
-        else if (it.kind === 'step' && it.title) {
-          const st = answer.steps.find((x) => x.id === it.id);
-          if (st) Object.assign(st, { title: it.title, status: it.status, detail: it.detail || it.output || st.detail });
-          else answer.steps.push({ id: it.id, title: it.title, status: it.status, detail: it.detail || it.output || '' });
-          s(it.title); push();
+        const upsert = (list, row) => { const old = list.find((x) => x.id === row.id); if (old) Object.assign(old, row); else list.push(row); };
+        switch (it.kind) {
+          case 'answer_markdown': items.set(it.id, it.markdown || ''); push(); break;
+          case 'step': if (it.title) {
+            const detail = clip(detailText(it.detail || it.output), 6000), old = answer.steps.find((x) => x.id === it.id);
+            upsert(answer.steps, { id: it.id, title: it.title, status: it.status, tool: it.tool_name || '', detail: detail || (old && old.detail) || '' });
+            s(it.title); push();
+          } break;
+          case 'note': case 'update': if (it.markdown) {
+            upsert(answer.steps, { id: it.id, kind: it.kind, title: it.markdown.trim().split('\n')[0].slice(0, 160), status: 'note', detail: it.markdown.includes('\n') || it.markdown.length > 160 ? clip(it.markdown, 6000) : '' });
+            if (it.kind === 'update') s(it.markdown.trim().split('\n')[0].slice(0, 120)); push();
+          } break;
+          case 'diff': if (it.path) {
+            const root = workspaceDir(), rel = root && it.path.startsWith(root + path.sep) ? path.relative(root, it.path) : it.path;
+            answer.diffs = answer.diffs || [];
+            if (answer.diffs.length < 40 || answer.diffs.some((x) => x.id === it.id)) upsert(answer.diffs, { id: it.id, path: rel, omitted: it.omitted || Math.max(0, (it.lines || []).length - 300),
+              lines: (it.lines || []).slice(0, 300).map((l) => [l.kind === 'add' ? '+' : l.kind === 'delete' ? '-' : ' ', String(l.text || '').slice(0, 500), l.new_line || l.old_line || 0]) });
+            push();
+          } break;
+          case 'sources': answer.sources = (it.sources || []).slice(0, 60).map((x) => ({ n: x.number, title: x.title || x.host || x.url, host: x.host || '', url: x.url })); push(); break;
+          case 'artifact': { const l = it.link || {}; answer.artifacts = answer.artifacts || [];
+            upsert(answer.artifacts, { id: it.id, title: it.title || it.label || (l.file_name || 'File'), label: it.label || '', url: l.url || '' }); push(); break; }
+          case 'subagent': if (it.title) { upsert(answer.steps, { id: it.id, kind: 'subagent', title: 'Agent: ' + it.title, status: 'note', url: it.url || '' }); push(); } break;
+          case 'notice': if (it.message) { answer.notices = answer.notices || []; upsert(answer.notices, { id: it.id, level: it.level || 'warn', text: it.message }); push(); } break;
         }
         break;
       }
       case 'turn.waited': s('Waiting on sub-agents…'); break;
-      case 'interaction.requested':
-        this.post({ type: 'interaction', title: ev.title || ev.kind, kind: ev.kind, url: this.chat.url, mode: cfg().get('onInteraction') }); break;
-      case 'turn.usage': if (ev.turn_credits != null) answer.credits = ev.turn_credits; break;
+      case 'interaction.requested': {
+        answer.asks = answer.asks || [];
+        const detail = typeof ev.detail === 'string' ? ev.detail : ev.detail ? JSON.stringify(ev.detail) : '';
+        answer.asks.push({ id: ev.interaction_id || 'ask-' + Date.now(), kind: ev.kind || 'approval', title: ev.title || '', detail: clip(detail, 2000), state: 'open',
+          options: (ev.options || []).map((o) => o.label || String(o)), mode: cfg().get('onInteraction') || 'deny',
+          questions: (ev.questions || []).map((q) => ({ prompt: q.prompt || '', options: (q.options || []).map((o) => ({ label: o.label, description: o.description || '' })), multiple: !!q.multiple, freeText: q.free_text !== false, masked: !!q.masked })) });
+        s(ev.kind === 'questions' ? 'Perplexity has a question for you.' : 'Perplexity is waiting for approval.'); push();
+        break;
+      }
+      case 'interaction.resolved': {
+        const a = (answer.asks || []).find((x) => x.id === ev.interaction_id);
+        // "by: exec" means this run settled it, which it only ever does by declining.
+        if (a) { a.state = ev.by === 'exec' ? 'declined' : 'settled'; push(); }
+        break;
+      }
+      case 'turn.usage': if (ev.turn_credits != null) answer.credits = Math.round(ev.turn_credits * 100) / 100; break;
       case 'turn.completed': s(''); break;
       case 'turn.failed': this.post({ type: 'error', text: 'Turn failed: ' + ((ev.error && ev.error.message) || ev.status) }); break;
       case 'turn.cancelled': s('Stopped.'); break;
-      case 'error': this.lastError = ev.error; this.post({ type: 'error', text: ev.error + (ev.web_url ? ` (${ev.web_url})` : '') }); break;
+      case 'turn.awaiting_reply': answer.awaiting = true; s('Perplexity is waiting for your reply.'); break;
+      case 'error':
+        this.lastError = ev.error; this.lastErrorCode = ev.code || '';
+        // Waiting for input is not a failure: the card in the chat explains what is needed.
+        if (ev.code !== 'interaction_required') this.post({ type: 'error', text: ev.error + (ev.web_url ? ` (${ev.web_url})` : '') });
+        else if (!(answer.asks || []).some((a) => a.state === 'open') && !answer.text) this.post({ type: 'info', text: 'Perplexity is waiting for your reply. Type it below.' });
+        break;
     }
   }
 
-  stop() { if (this.proc) this.proc.kill('SIGINT'); }
+  stop() {
+    this.stopped = true;
+    if (this.proc) this.proc.kill('SIGINT');
+  }
 }
 
-/** Turn an exported Markdown transcript into chat messages (best effort). */
+const PLAN_NOTE = 'Plan first: do not change any file or run anything that changes state yet. Reply with a short numbered plan of what you would do, then stop and wait for my go-ahead.';
+/** Two model descriptions name the same choice (ignoring the "Default" prefix). */
+const sameModel = (a, b) => { const k = (x) => String((x && x.label) || '').replace(/^Default(\s·\s)?/, ''); return k(a) === k(b); };
+
+/**
+ * Turn an exported transcript into chat messages. The export is "## You" and "## Computer" sections;
+ * the steps of a turn are listed as "- Ran …" bullets at the end of the "You" section before it.
+ */
 function parseTranscript(md) {
-  const parts = md.split(/^#{1,3}\s*(User|You|Assistant|Perplexity|Computer)\b.*$/im);
-  if (parts.length < 3) return [{ role: 'assistant', text: md }];
-  const out = [];
-  for (let i = 1; i < parts.length; i += 2) {
-    const role = /user|you/i.test(parts[i]) ? 'user' : 'assistant';
-    const text = (parts[i + 1] || '').trim(); if (text) out.push({ role, text });
+  const sections = []; let cur = null;
+  for (const line of String(md || '').split('\n')) {
+    const h = /^##\s+(You|User|Computer|Assistant|Perplexity)\s*$/i.exec(line);
+    if (h) { cur = { role: /you|user/i.test(h[1]) ? 'user' : 'assistant', lines: [] }; sections.push(cur); } else if (cur) cur.lines.push(line);
   }
-  return out.length ? out : [{ role: 'assistant', text: md }];
+  if (!sections.length) return [{ role: 'assistant', text: String(md || '').trim() }];
+  const out = []; let steps = [];
+  const flush = () => { if (steps.length) { out.push({ role: 'assistant', text: '', steps }); steps = []; } };
+  for (const sec of sections) {
+    let text = sec.lines.join('\n').trim();
+    if (sec.role === 'user') {
+      flush();
+      const ls = text.split('\n'); let i = ls.length;
+      while (i > 0 && /^- \S/.test(ls[i - 1])) i--;
+      if (i < ls.length && i > 0 && !ls[i - 1].trim()) { steps = ls.slice(i).map((l, n) => ({ id: 's' + n, title: l.slice(2), status: 'completed' })); text = ls.slice(0, i).join('\n').trim(); }
+      out.push({ role: 'user', text });
+    } else { out.push({ role: 'assistant', text, steps }); steps = []; }
+  }
+  flush();
+  return out;
 }
 
 // ---------------------------------------------------------------- sessions tree view
@@ -560,8 +949,7 @@ class SessionsTree {
     let all;
     try { all = this.cache || (this.cache = await this.ext.listSessions(this.search || null, this.showArchived)); }
     catch (e) { this.chrome([], 0); return [{ kind: 'note', label: 'Could not list sessions', detail: e.message }]; }
-    const mine = new Set(this.ext.store.chats.flatMap((c) => [c.id, c.threadId]));
-    const list = this.projectOnly ? all.filter((t) => t.here || mine.has(t.id)) : all;
+    const list = this.projectOnly ? all.filter((t) => t.inProject) : all;
     this.chrome(list, all.length);
     return groupSessions(list);
   }
@@ -600,9 +988,9 @@ class SessionsTree {
     const tip = new vscode.MarkdownString();
     tip.appendMarkdown(`**${(t.title || 'Untitled').replace(/([*_`\[\]])/g, '\\$1')}**\n\n`);
     if (t.preview) tip.appendText(t.preview.replace(/\s+/g, ' ').slice(0, 280) + '\n\n');
-    tip.appendMarkdown(`${t.status || ''} · ${t.updated_at ? new Date(t.updated_at).toLocaleString() : ''}${t.here ? ' · this project' : ''}`);
+    tip.appendMarkdown(`${t.status || ''} · ${t.updated_at ? new Date(t.updated_at).toLocaleString() : ''}${t.inProject ? ' · this project' : ''}`);
     item.tooltip = tip;
-    item.contextValue = 'session' + (t.archived ? '.archived' : '') + (t.section === 'pinned' ? '.pinned' : '');
+    item.contextValue = 'session' + (t.archived ? '.archived' : '') + (t.section === 'pinned' ? '.pinned' : '') + (t.inProject ? '.inProject' : '');
     item.command = { command: 'perplexity.sessionList.resume', title: 'Open', arguments: [t] };
     return item;
   }
@@ -659,8 +1047,9 @@ class Extension {
     try { this.models = JSON.parse(await runCli(['computer', 'models', '--json', '--efforts'])); } catch (e) { log.appendLine('models: ' + e.message); }
     return this.models;
   }
-  modelArgs() {
-    const sel = this.store.selection, a = [];
+  /** CLI flags for a picker selection. `explicit`: always name a model (a fork otherwise keeps the old one). */
+  modelArgs(selection, explicit) {
+    const sel = selection || this.store.selection, a = [];
     if (sel.mode) a.push('-m', sel.mode);
     else if (sel.model) {
       let id = sel.model;
@@ -668,6 +1057,7 @@ class Extension {
       if (m && sel.speed) { const sp = (m.speeds || []).find((x) => x.label.toLowerCase() === sel.speed.toLowerCase()); if (sp) id = sp.model; }
       a.push('-m', id);
     } else if (cfg().get('model')) a.push('-m', cfg().get('model'));
+    else if (explicit) { const d = this.models && this.models.modes.find((x) => x.default); a.push('-m', d ? d.mode : 'standard'); }
     if (sel.effort && !sel.mode) a.push('--effort', sel.effort);
     return a;
   }
@@ -675,11 +1065,11 @@ class Extension {
    * Describe a model choice in words: preset, model name, reasoning and speed.
    * `spec` is a picker selection, or { model, effort } as reported for a session.
    */
-  describeModel(spec) {
+  describeModel(spec, asSelection) {
     const picked = spec || this.store.selection;
     const M = this.models, cap = (x) => (x ? x[0].toUpperCase() + x.slice(1) : '');
     let mode = picked.mode || '', id = picked.model || '';
-    const isDefault = !spec && !mode && !id;
+    const isDefault = (!spec || asSelection) && !mode && !id;
     const out = { head: '', name: '', effort: '', speed: '', tip: '' };
     if (!M) { out.head = mode ? cap(mode) : id ? '' : 'Default'; out.name = id; out.label = [out.head, out.name].filter(Boolean).join(' · ') || 'Default'; return out; }
     if (isDefault && cfg().get('model')) id = cfg().get('model');            // perplexity.model setting
@@ -705,11 +1095,37 @@ class Extension {
     return out;
   }
 
+  /** The Perplexity Project this folder belongs to (a GitHub checkout is filed under its repo), or null. */
+  async project() {
+    const dir = workspaceDir(); if (!dir) return null;
+    if (this.projectCache && this.projectCache.dir === dir) return this.projectCache.name;
+    let name = null;
+    try { name = JSON.parse(await runCli(['computer', 'status', '--json'], dir, true)).project || null; } catch (e) { log.appendLine('project: ' + e.message); }
+    if (name && typeof name === 'object') name = name.title || name.name || name.id || null;
+    this.projectCache = { dir, name };
+    return name;
+  }
+  /**
+   * Sessions for the list, newest first. Each is marked `inProject` when it belongs with this folder:
+   * started here, filed in this folder's Perplexity Project, kept in this folder's local history, or added by hand.
+   */
   async listSessions(search, archived) {
     const args = ['computer', 'session', 'list', '--json', '--limit', '50', '--prefer-here'];
     if (search) args.push('--search', search);
     if (archived) args.push('--all');
-    return (JSON.parse(await runCli(args, workspaceDir())).tasks || []);
+    const dir = workspaceDir();
+    const proj = await this.project();
+    const [all, inProj] = await Promise.all([
+      runCli(args, dir).then((o) => JSON.parse(o).tasks || []),
+      proj ? runCli([...args.filter((a) => a !== '--prefer-here'), '--project', proj], dir, true).then((o) => JSON.parse(o).tasks || []).catch((e) => { log.appendLine('project sessions: ' + e.message); return []; }) : [],
+    ]);
+    const byId = new Map(all.map((t) => [t.id, t]));
+    for (const t of inProj) { t.projectSession = true; if (byId.has(t.id)) byId.get(t.id).projectSession = true; else { byId.set(t.id, t); all.push(t); } }
+    const links = this.store.links, add = new Set(links.add), hide = new Set(links.hide);
+    const mine = new Set(this.store.chats.flatMap((c) => [c.id, c.threadId]));
+    for (const t of all) t.inProject = !hide.has(t.id) && (add.has(t.id) || !!t.here || !!t.projectSession || mine.has(t.id));
+    all.sort((a, b) => (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0));
+    return all;
   }
 
   /** Where chat tabs open: the main editor area (like a file), or beside it. */
@@ -717,7 +1133,7 @@ class Extension {
 
   openInTab(chat, column) {
     const panel = vscode.window.createWebviewPanel('perplexityPanel', 'Perplexity', column || this.chatColumn(),
-      { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'media')] });
+      { enableScripts: true, retainContextWhenHidden: true, enableFindWidget: true, localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'media')] });
     return this.attachPanel(panel, chat);
   }
 
@@ -760,35 +1176,49 @@ class Extension {
     t.show(); t.sendText(`${cliPath()} computer${sessionId ? ' --resume ' + sessionId : ''}`);
   }
 
-  /** Review changes in the workspace (git): open diffs, accept = stage, reject = revert. */
+  /**
+   * Review the files Perplexity changed. They are compared with the checkpoint taken before the turn,
+   * so Undo puts back exactly what was there then, including your own uncommitted edits.
+   */
   async reviewChanges() {
+    const rv = this.review;
+    if (!rv) return this.gitReview();
+    const files = rv.pending();
+    if (!files.length) return vscode.window.showInformationMessage('Nothing to review: Perplexity has not changed any files since the last review.');
+    const pick = await vscode.window.showQuickPick([
+      { label: '$(check-all) Keep all', all: 'keep' }, { label: '$(discard) Undo all', all: 'undo' },
+      ...files.map((f) => ({ label: f, description: rv.state[f] && !rv.state[f].blob ? 'new file' : '', f })),
+    ], { placeHolder: 'Files Perplexity changed. Pick one to see its changes.' });
+    if (!pick) return;
+    if (pick.all === 'keep') { await rv.keepAll(); return vscode.window.setStatusBarMessage('Kept all changes', 3000); }
+    if (pick.all === 'undo') return this.undoFiles(files);
+    await rv.openDiff(pick.f);
+    const act = await vscode.window.showInformationMessage(`Review ${pick.f}`, 'Keep', 'Undo', 'Next file');
+    if (act === 'Keep') await rv.keepFile(pick.f);
+    if (act === 'Undo') await rv.undoFile(pick.f);
+    if (act && rv.pending().length) return this.reviewChanges();
+  }
+  /** Undo Perplexity's changes to some files (all files under review by default), after asking. */
+  async undoFiles(files) {
+    const rv = this.review; if (!rv) return;
+    files = files || rv.pending(); if (!files.length) return vscode.window.showInformationMessage('Nothing to undo.');
+    const names = files.slice(0, 8).join('\n') + (files.length > 8 ? `\n… and ${files.length - 8} more` : '');
+    const ok = await vscode.window.showWarningMessage(`Undo Perplexity's changes to ${files.length} file${files.length === 1 ? '' : 's'}?`,
+      { modal: true, detail: names + '\n\nEach file goes back to how it was before the turn. Files Perplexity created are moved to the bin.' }, 'Undo changes');
+    if (ok !== 'Undo changes') return;
+    for (const f of files) await rv.undoFile(f);
+    vscode.window.setStatusBarMessage(`Undid changes to ${files.length} file${files.length === 1 ? '' : 's'}`, 3000);
+  }
+  /** Without checkpoints (no git program, or turned off), fall back to Git status. Undo reverts to the last commit. */
+  async gitReview() {
     const cwd = workspaceDir(); if (!cwd) throw new Error('Open a folder first.');
     const out = await git(['status', '--porcelain'], cwd);
     const files = out.split('\n').filter(Boolean).map((l) => ({ code: l.slice(0, 2).trim(), file: l.slice(3).replace(/^"|"$/g, '').split(' -> ').pop() }));
     if (!files.length) return vscode.window.showInformationMessage('No uncommitted changes in this workspace.');
-    const pick = await vscode.window.showQuickPick([
-      { label: '$(check-all) Accept all (stage)', all: 'accept' }, { label: '$(discard) Reject all (revert)', all: 'reject' },
-      ...files.map((f) => ({ label: f.file, description: f.code, f })),
-    ], { placeHolder: 'Changed files. Pick one to review its diff.' });
+    const pick = await vscode.window.showQuickPick(files.map((f) => ({ label: f.file, description: f.code, f })), { placeHolder: 'Checkpoints are off, so this lists every uncommitted change. Pick one to see its diff.' });
     if (!pick) return;
-    if (pick.all === 'accept') { await git(['add', '-A'], cwd); return vscode.window.showInformationMessage('Staged all changes.'); }
-    if (pick.all === 'reject') return this.rejectFiles(files);
     const uri = vscode.Uri.file(path.join(cwd, pick.f.file));
     if (pick.f.code === '??') await vscode.window.showTextDocument(uri); else await vscode.commands.executeCommand('git.openChange', uri);
-    const act = await vscode.window.showInformationMessage(`Review ${pick.f.file}`, 'Accept (stage)', 'Reject (revert)', 'Next file');
-    if (act === 'Accept (stage)') await git(['add', '--', pick.f.file], cwd);
-    if (act === 'Reject (revert)') await this.rejectFiles([pick.f]);
-    if (act) return this.reviewChanges();
-  }
-  async rejectFiles(files) {
-    const ok = await vscode.window.showWarningMessage(`Revert ${files.length} file(s)? This discards their changes.`, { modal: true }, 'Revert');
-    if (ok !== 'Revert') return;
-    const cwd = workspaceDir();
-    for (const f of files) {
-      if (f.code === '??') fs.rmSync(path.join(cwd, f.file), { recursive: true, force: true });
-      else await git(['checkout', 'HEAD', '--', f.file], cwd).catch(() => git(['restore', '--', f.file], cwd));
-    }
-    vscode.window.showInformationMessage(`Reverted ${files.length} file(s).`);
   }
 
   async prefill(text, opts = {}) {
@@ -824,6 +1254,17 @@ function activate(context) {
     vscode.window.onDidChangeTextEditorSelection((e) => ext.trackEditor(e.textEditor)),
     vscode.languages.registerCodeActionsProvider({ scheme: 'file' }, new FixProvider(), { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
   );
+
+  // checkpoints and change review need a folder and a place to keep snapshots
+  const root = workspaceDir();
+  if (root && context.storageUri) {
+    ext.checkpoints = new Checkpoints(path.join(context.storageUri.fsPath, 'checkpoints'), root, (t) => log.appendLine(t));
+    ext.review = new Review(context, ext.checkpoints, root, (t) => log.appendLine(t));
+    context.subscriptions.push(...ext.review.register());
+    ext.review.restoreContext();
+    const days = cfg().get('checkpointRetentionDays');
+    if (days > 0) setTimeout(() => { if (!ext.review.pending().length) ext.checkpoints.prune(days).then((n) => n && log.appendLine(`Removed ${n} old checkpoint(s).`)).catch(() => {}); }, 30000);
+  }
 
   ext.trackEditor(vscode.window.activeTextEditor);
   ext.sessions.view.onDidChangeVisibility((e) => e.visible && ext.sessions.refresh(), null, context.subscriptions);
@@ -906,8 +1347,25 @@ function activate(context) {
   // changes
   reg('perplexity.reviewSessionChanges', () => ext.reviewChanges());
   reg('perplexity.refreshSessionChanges', async () => { const id = sessionId(); if (!id) throw new Error('No session.'); const d = await vscode.workspace.openTextDocument({ content: await runCli(['computer', 'session', 'diff', id], workspaceDir()), language: 'diff' }); vscode.window.showTextDocument(d); });
-  reg('perplexity.acceptProposedDiff', async () => { const ed = vscode.window.activeTextEditor; if (!ed) return; await git(['add', '--', ed.document.uri.fsPath]); vscode.window.setStatusBarMessage('Accepted (staged) ' + path.basename(ed.document.uri.fsPath), 3000); });
-  reg('perplexity.rejectProposedDiff', async () => { const ed = vscode.window.activeTextEditor; if (!ed) return; const rel = path.relative(workspaceDir(), ed.document.uri.fsPath); await ext.rejectFiles([{ file: rel, code: 'M' }]); });
+  const reviewRel = (arg) => { const rv = ext.review; if (!rv) throw new Error('Checkpoints are off, so there is nothing to review here.');
+    if (typeof arg === 'string') return arg; const uri = (arg && (arg.resourceUri || arg.fsPath && arg)) || (vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.uri);
+    const rel = rv.rel(uri); if (!rel || !rv.has(rel)) throw new Error('This file has no changes from Perplexity to review.'); return rel; };
+  reg('perplexity.acceptProposedDiff', (a) => ext.review.keepFile(reviewRel(a)));
+  reg('perplexity.rejectProposedDiff', (a) => ext.review.undoFile(reviewRel(a)));
+  reg('perplexity.review.keepFile', (a) => ext.review.keepFile(reviewRel(a)));
+  reg('perplexity.review.undoFile', (a) => ext.review.undoFile(reviewRel(a)));
+  reg('perplexity.review.keepHunk', (rel, h) => ext.review.keepHunk(rel, h));
+  reg('perplexity.review.undoHunk', (rel, h) => ext.review.undoHunk(rel, h));
+  reg('perplexity.review.showDiff', (a) => ext.review.openDiff(reviewRel(a)));
+  reg('perplexity.review.keepAll', () => ext.review && ext.review.keepAll());
+  reg('perplexity.review.undoAll', () => ext.undoFiles());
+  reg('perplexity.rewind', async () => { const h = ext.active(); if (!h) throw new Error('Open a chat first.'); await h.rewind(null); });
+  reg('perplexity.clearCheckpoints', async () => {
+    if (!ext.checkpoints) return;
+    const ok = await vscode.window.showWarningMessage('Delete every checkpoint for this folder?', { modal: true, detail: 'Rewind and Undo stop working for earlier messages. Your files are not changed.' }, 'Delete checkpoints');
+    if (ok !== 'Delete checkpoints') return;
+    await ext.review.keepAll(); await ext.checkpoints.clear(); vscode.window.setStatusBarMessage('Checkpoints deleted', 3000);
+  });
 
   // sessions view
   reg('perplexity.sessionsView.refresh', () => ext.sessions.refresh());
@@ -927,10 +1385,12 @@ function activate(context) {
   reg('perplexity.sessionList.rename', async (item) => {
     const id = sessionId(item), t = await vscode.window.showInputBox({ prompt: 'Rename session', value: sessionTitle(item) });
     if (!t) return;
-    await sessionCli(['rename', id, t], 'Renamed');
+    await sessionCli(['rename', '--title', t, id], 'Renamed');
     const local = ext.store.get(id); if (local) { local.title = t; await ext.store.save(local); }
     const open = ext.hosts().find((h) => h.chat && h.chat.threadId === id); if (open) { open.chat.title = t; open.load(open.chat); }
   });
+  reg('perplexity.sessionList.addToProject', async (item) => { const id = sessionId(item); if (!id) return; await ext.store.link(id, true); ext.sessions.refresh(); vscode.window.setStatusBarMessage('Added to this project', 3000); });
+  reg('perplexity.sessionList.removeFromProject', async (item) => { const id = sessionId(item); if (!id) return; await ext.store.link(id, false); ext.sessions.refresh(); vscode.window.setStatusBarMessage('Removed from this project', 3000); });
   reg('perplexity.sessionList.copyId', (item) => vscode.env.clipboard.writeText(sessionId(item)));
   reg('perplexity.copyLink', (item) => vscode.env.clipboard.writeText(sessionUrl(item)));
   reg('perplexity.openLinkInBrowser', (item) => vscode.env.openExternal(vscode.Uri.parse(sessionUrl(item))));

@@ -2,7 +2,7 @@
   "name": "perplexity-chat",
   "displayName": "Perplexity Chat",
   "description": "Perplexity Computer in VS Code and Antigravity: a Sessions side bar, chats in editor tabs, model picker, voice, images, @-mentions, slash commands, fix-with actions and change review. Uses the Perplexity CLI.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "theunwindfront",
   "license": "MIT",
   "engines": {
@@ -203,7 +203,7 @@
       },
       {
         "command": "perplexity.reviewSessionChanges",
-        "title": "Review Session Changes",
+        "title": "Review Changed Files",
         "category": "Perplexity",
         "icon": "$(diff)"
       },
@@ -214,13 +214,13 @@
       },
       {
         "command": "perplexity.acceptProposedDiff",
-        "title": "Accept Proposed Changes",
+        "title": "Keep Perplexity's Changes to This File",
         "category": "Perplexity",
         "icon": "$(check)"
       },
       {
         "command": "perplexity.rejectProposedDiff",
-        "title": "Reject Proposed Changes",
+        "title": "Undo Perplexity's Changes to This File",
         "category": "Perplexity",
         "icon": "$(discard)"
       },
@@ -339,6 +339,69 @@
         "category": "Perplexity",
         "title": "Show This Project Only",
         "icon": "$(folder)"
+      },
+      {
+        "command": "perplexity.review.keepFile",
+        "title": "Keep Changes to This File",
+        "category": "Perplexity",
+        "icon": "$(check)"
+      },
+      {
+        "command": "perplexity.review.undoFile",
+        "title": "Undo Changes to This File",
+        "category": "Perplexity",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "perplexity.review.keepHunk",
+        "title": "Keep This Change",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.review.undoHunk",
+        "title": "Undo This Change",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.review.showDiff",
+        "title": "Compare with Before the Turn",
+        "category": "Perplexity",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "perplexity.review.keepAll",
+        "title": "Keep All Changes",
+        "category": "Perplexity",
+        "icon": "$(check-all)"
+      },
+      {
+        "command": "perplexity.review.undoAll",
+        "title": "Undo All Changes",
+        "category": "Perplexity",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "perplexity.rewind",
+        "title": "Rewind Files to Before the Last Message",
+        "category": "Perplexity",
+        "icon": "$(history)"
+      },
+      {
+        "command": "perplexity.clearCheckpoints",
+        "title": "Delete Checkpoints for This Folder",
+        "category": "Perplexity"
+      },
+      {
+        "command": "perplexity.sessionList.addToProject",
+        "title": "Add to This Project",
+        "category": "Perplexity",
+        "icon": "$(add)"
+      },
+      {
+        "command": "perplexity.sessionList.removeFromProject",
+        "title": "Remove from This Project",
+        "category": "Perplexity",
+        "icon": "$(remove)"
       }
     ],
     "menus": {
@@ -474,6 +537,16 @@
           "command": "perplexity.sessionList.unarchive",
           "when": "view == perplexity.sessions && viewItem =~ /^session/ && viewItem =~ /archived/",
           "group": "inline@3"
+        },
+        {
+          "command": "perplexity.sessionList.addToProject",
+          "when": "view == perplexity.sessions && viewItem =~ /^session/ && !(viewItem =~ /inProject/)",
+          "group": "2@3"
+        },
+        {
+          "command": "perplexity.sessionList.removeFromProject",
+          "when": "view == perplexity.sessions && viewItem =~ /^session/ && viewItem =~ /inProject/",
+          "group": "2@3"
         }
       ],
       "editor/context": [
@@ -490,6 +563,16 @@
           "command": "perplexity.fixDiagnostics",
           "when": "config.perplexity.showFixActions",
           "group": "perplexity@3"
+        },
+        {
+          "command": "perplexity.review.keepFile",
+          "when": "resourcePath in perplexity.reviewFiles",
+          "group": "perplexity@8"
+        },
+        {
+          "command": "perplexity.review.undoFile",
+          "when": "resourcePath in perplexity.reviewFiles",
+          "group": "perplexity@9"
         }
       ],
       "editor/title": [
@@ -499,20 +582,30 @@
           "when": "config.perplexity.showEditorTitleButton"
         },
         {
-          "command": "perplexity.acceptProposedDiff",
-          "when": "isInDiffEditor && resourceScheme == git",
+          "command": "perplexity.review.showDiff",
+          "when": "resourcePath in perplexity.reviewFiles && !isInDiffEditor",
           "group": "navigation@1"
         },
         {
-          "command": "perplexity.rejectProposedDiff",
-          "when": "isInDiffEditor && resourceScheme == git",
+          "command": "perplexity.review.keepFile",
+          "when": "resourcePath in perplexity.reviewFiles",
           "group": "navigation@2"
+        },
+        {
+          "command": "perplexity.review.undoFile",
+          "when": "resourcePath in perplexity.reviewFiles",
+          "group": "navigation@3"
         }
       ],
       "explorer/context": [
         {
           "command": "perplexity.addToChat",
           "group": "perplexity@1"
+        },
+        {
+          "command": "perplexity.review.undoFile",
+          "when": "resourcePath in perplexity.reviewFiles",
+          "group": "perplexity@9"
         }
       ],
       "scm/resourceState/context": [
@@ -630,6 +723,50 @@
         {
           "command": "perplexity.sessionsView.search",
           "when": "false"
+        },
+        {
+          "command": "perplexity.review.keepHunk",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.review.undoHunk",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.sessionList.addToProject",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.sessionList.removeFromProject",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.review.keepAll",
+          "when": "perplexity.hasReview"
+        },
+        {
+          "command": "perplexity.review.undoAll",
+          "when": "perplexity.hasReview"
+        },
+        {
+          "command": "perplexity.review.keepFile",
+          "when": "resourcePath in perplexity.reviewFiles"
+        },
+        {
+          "command": "perplexity.review.undoFile",
+          "when": "resourcePath in perplexity.reviewFiles"
+        },
+        {
+          "command": "perplexity.review.showDiff",
+          "when": "resourcePath in perplexity.reviewFiles"
+        },
+        {
+          "command": "perplexity.acceptProposedDiff",
+          "when": "false"
+        },
+        {
+          "command": "perplexity.rejectProposedDiff",
+          "when": "false"
         }
       ]
     },
@@ -654,10 +791,14 @@
         "perplexity.onInteraction": {
           "type": "string",
           "default": "deny",
-          "description": "When a session asks for approval or input: deny declines and continues; fail pauses so you can answer on the web.",
+          "description": "When Perplexity needs an approval: deny declines it and the turn keeps going; fail pauses the turn so you can approve it on perplexity.ai, and the chat picks up the result. Questions are answered in the chat either way. Toggle it from Chat options (Pause for approvals).",
           "enum": [
             "deny",
             "fail"
+          ],
+          "enumDescriptions": [
+            "Decline approvals automatically and keep going",
+            "Pause and approve on perplexity.ai"
           ]
         },
         "perplexity.environmentVariables": {
@@ -755,6 +896,27 @@
           "default": 860,
           "minimum": 480,
           "description": "How wide the messages and the message box can get in a chat tab, in pixels."
+        },
+        "perplexity.checkpoints": {
+          "type": "boolean",
+          "default": true,
+          "description": "Snapshot the project folder before and after each turn, so you can review, keep or undo what Perplexity changed (per file or per block) and rewind to before any message. Needs Git installed; snapshots live in the extension's storage, not in your repository."
+        },
+        "perplexity.checkpointRetentionDays": {
+          "type": "number",
+          "default": 14,
+          "minimum": 0,
+          "description": "Delete checkpoints older than this many days (0 keeps them). Old messages lose Rewind once their checkpoint is gone."
+        },
+        "perplexity.stepOutput": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the commands Perplexity runs and their output inside each step."
+        },
+        "perplexity.archiveSessionAfterModelSwitch": {
+          "type": "boolean",
+          "default": true,
+          "description": "Changing the model mid-chat continues the chat in a copy of the session on the new model. Archive the old session afterwards so it does not clutter the list."
         }
       }
     },
@@ -823,7 +985,7 @@
           {
             "id": "context",
             "title": "Give it context",
-            "description": "Type @ to mention files, select code and press Alt+K, or right-click \u2192 Add to Chat.",
+            "description": "Type @ to mention files, select code and press Alt+K, or right-click → Add to Chat.",
             "media": {
               "markdown": "README.md"
             }
@@ -848,7 +1010,7 @@
   },
   "scripts": {
     "package": "npx --yes @vscode/vsce package",
-    "check": "node --check src/extension.js && node --check media/main.js"
+    "check": "node --check src/extension.js && node --check src/checkpoints.js && node --check src/linediff.js && node --check src/review.js && node --check media/main.js"
   },
   "repository": {
     "type": "git",

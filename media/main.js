@@ -3,7 +3,7 @@
   const vscode = acquireVsCodeApi();
   const $ = (id) => document.getElementById(id);
   const scroller = $('messages'), thread = $('thread'), input = $('input'), status = $('status');
-  let liveEl = null, liveSteps = null, chatModelLabel = '', ctxOn = false, stick = true;
+  let liveEl = null, liveWrap = null, liveIdx = -1, chatModelLabel = '', ctxOn = false, stick = true;
   let state = { selection: {}, models: null, slash: [], attachments: [], settings: {} };
   const S = () => state.settings || {};
   const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -45,6 +45,14 @@
     steps: '<path d="M2.6 4h1.2M6 4h7.4M2.6 8h1.2M6 8h7.4M2.6 12h1.2M6 12h7.4"/>',
     lock: '<rect x="3.4" y="7" width="9.2" height="6.4" rx="1.4"/><path d="M5.4 7V5.2a2.6 2.6 0 0 1 5.2 0V7"/>',
     bolt: '<path d="M8.8 1.8L3.6 9h3.6l-.8 5.2L11.8 7H8z"/>',
+    sliders: '<path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6"/><circle cx="10" cy="4.5" r="1.5"/><circle cx="6" cy="11.5" r="1.5"/>',
+    rewind: '<path d="M2.8 8a5.2 5.2 0 1 0 1.6-3.8M2.6 2.4v3.2h3.2"/>',
+    undo: '<path d="M5.2 6.4H10a3.2 3.2 0 0 1 0 6.4H6.4M5.2 6.4l2.4-2.4M5.2 6.4l2.4 2.4"/>',
+    globe: '<circle cx="8" cy="8" r="5.8"/><path d="M2.2 8h11.6M8 2.2c1.7 1.6 2.5 3.5 2.5 5.8S9.7 12.2 8 13.8C6.3 12.2 5.5 10.3 5.5 8S6.3 3.8 8 2.2z"/>',
+    question: '<circle cx="8" cy="8" r="5.8"/><path d="M6.3 6.3a1.8 1.8 0 1 1 2.5 1.7c-.5.2-.8.6-.8 1.1v.4M8 11.3v.2"/>',
+    clock: '<circle cx="8" cy="8" r="5.6"/><path d="M8 5v3.2l2.1 1.3"/>',
+    agent: '<rect x="3" y="5" width="10" height="7.5" rx="2"/><path d="M8 2.5V5M6 8.4v.6M10 8.4v.6"/>',
+    plan: '<path d="M5.5 4h8M5.5 8h8M5.5 12h8"/><path d="M2.4 4l.7.7 1.2-1.4M2.4 8l.7.7 1.2-1.4M2.4 12l.7.7 1.2-1.4"/>',
   };
   const ic = (n) => `<svg class="i" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${I[n] || ''}</svg>`;
   document.querySelectorAll('[data-icon]').forEach((el) => el.insertAdjacentHTML('afterbegin', ic(el.dataset.icon)));
@@ -117,9 +125,159 @@
     if (!S().focusView) d.open = true;
     const done = steps.filter((s) => s.status === 'completed').length, last = steps[steps.length - 1];
     d.innerHTML = `<summary>${ic('steps')}<span>${steps.length} step${steps.length === 1 ? '' : 's'}</span><span class="steps-last">${esc(done === steps.length ? 'done' : last.title)}</span>${ic('chevright')}</summary>` +
-      '<div class="steps-list">' + steps.map((s) => `<div class="step ${esc(s.status || '')}"><span class="dot"></span><span>${esc(s.title)}</span>${s.detail ? `<pre>${esc(String(s.detail).slice(0, 2000))}</pre>` : ''}</div>`).join('') + '</div>';
+      '<div class="steps-list">' + steps.map((s) => `<div class="step ${esc(s.status || '')} ${esc(s.kind || '')}">${s.kind ? ic(s.kind === 'subagent' ? 'agent' : s.kind === 'update' ? 'clock' : 'info') : '<span class="dot"></span>'}<span>${esc(s.title)}</span>` +
+        (s.url ? ` <a href="#" data-url="${esc(s.url)}">open</a>` : '') + (s.detail ? `<pre>${esc(String(s.detail).slice(0, 2000))}</pre>` : '') + '</div>').join('') + '</div>';
+    d.querySelectorAll('a[data-url]').forEach((a) => (a.onclick = (e) => { e.preventDefault(); vscode.postMessage({ type: 'openWeb', url: a.dataset.url }); }));
     return d;
   }
+
+  // ---------------- the parts of a reply besides its text
+  const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+  const btn = (label, fn, cls = 'btn', icon) => { const b = el('button', cls, (icon ? ic(icon) : '') + `<span>${esc(label)}</span>`); b.type = 'button'; b.onclick = (e) => { e.stopPropagation(); fn(b); }; return b; };
+  /** One card per question or approval Perplexity raised during the turn. */
+  function askEl(a, live) {
+    const c = el('div', 'card ask ' + (a.state || 'open'));
+    const body = el('div', 'card-body');
+    c.appendChild(el('span', 'note-ic', ic(a.kind === 'questions' ? 'question' : 'lock'))); c.appendChild(body);
+    if (a.kind === 'questions') {
+      body.appendChild(el('div', 'ask-head', `<b>${esc(a.title || 'Perplexity has a question')}</b>`));
+      if (a.state === 'answered') { body.appendChild(el('div', 'muted ask-reply', 'You answered: ' + esc(a.reply || ''))); return c; }
+      if (a.state === 'declined' || a.state === 'settled') { body.appendChild(el('div', 'muted', a.state === 'declined' ? 'Skipped automatically. Reply below if you want to answer it.' : 'Answered elsewhere.')); return c; }
+      const answers = (a.questions || []).map(() => new Set()), texts = [];
+      (a.questions || []).forEach((q, i) => {
+        const box = el('div', 'q'); if (q.prompt) box.appendChild(el('div', 'q-prompt', esc(q.prompt)));
+        const opts = el('div', 'q-opts');
+        (q.options || []).forEach((o) => {
+          const b = btn(o.label, () => {
+            if (q.multiple) { if (answers[i].has(o.label)) answers[i].delete(o.label); else answers[i].add(o.label); }
+            else { answers[i].clear(); answers[i].add(o.label); if ((a.questions || []).length === 1 && !texts[i].value) return send(); }
+            opts.querySelectorAll('.opt').forEach((x) => x.classList.toggle('on', answers[i].has(x.dataset.v)));
+          }, 'btn opt'); b.dataset.v = o.label; if (o.description) b.title = o.description; opts.appendChild(b);
+        });
+        if ((q.options || []).length) box.appendChild(opts);
+        const t = el('input', 'q-text'); t.type = q.masked ? 'password' : 'text'; t.placeholder = q.options && q.options.length ? 'Or type an answer' : 'Type your answer'; t.setAttribute('aria-label', q.prompt || 'Answer');
+        t.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } };
+        texts[i] = t; if (q.freeText !== false || !(q.options || []).length) box.appendChild(t);
+        if (q.masked) box.appendChild(el('div', 'muted small', 'Hidden: the answer is sent to Perplexity but not shown or saved in this chat.'));
+        body.appendChild(box);
+      });
+      const send = () => {
+        const out = (a.questions || []).map((q, i) => (texts[i] && texts[i].value.trim()) || [...answers[i]].join(', '));
+        if (!out.some(Boolean)) return;
+        vscode.postMessage({ type: 'answer', ask: a.id, answers: out });
+      };
+      const row = el('div', 'card-btns'); row.appendChild(btn('Send answer', send, 'btn primary')); body.appendChild(row);
+      return c;
+    }
+    // approvals, sign-ins and other requests that only perplexity.ai can settle
+    const what = { approval: 'needs your approval', connector_sign_in: 'needs you to sign in to a service', credential: 'needs a credential' }[a.kind] || 'is waiting for you';
+    const head = a.state === 'open' ? 'Perplexity ' + what : a.kind === 'approval' ? 'Perplexity asked for approval' : 'Perplexity asked for input';
+    body.appendChild(el('div', 'ask-head', `<b>${esc(head)}</b>${a.title ? ': ' + esc(a.title) : ''}`));
+    if (a.detail) body.appendChild(el('div', 'muted ask-detail', esc(a.detail)));
+    const row = el('div', 'card-btns');
+    if (a.state === 'declined') {
+      body.appendChild(el('div', 'muted', 'Declined automatically, so the turn kept going. Turn on “Pause for approvals” in chat options to approve requests like this on perplexity.ai.'));
+      row.appendChild(btn('Pause for approvals', () => vscode.postMessage({ type: 'option', key: 'approvals', value: true }), 'btn'));
+    } else if (a.state === 'settled') body.appendChild(el('div', 'muted', 'Settled on perplexity.ai.'));
+    else {
+      body.appendChild(el('div', 'muted', 'The editor cannot grant this. Approve it on perplexity.ai and this chat picks up the result by itself.'));
+      if (state.url) row.appendChild(btn('Approve on perplexity.ai', () => { vscode.postMessage({ type: 'openWeb', url: state.url }); vscode.postMessage({ type: 'watch' }); }, 'btn primary', 'external'));
+      if (!live) row.appendChild(btn('Check again', () => vscode.postMessage({ type: 'watch' }), 'btn', 'refresh'));
+    }
+    if (row.children.length) body.appendChild(row);
+    return c;
+  }
+  /** The files a turn changed, compared with the checkpoint taken before it. */
+  function filesEl(m, idx) {
+    const files = m.files || [], review = new Set(state.review || []);
+    const d = el('details', 'files'); d.open = true; d.dataset.key = 'files';
+    const add = files.reduce((n, f) => n + (f.added || 0), 0), del = files.reduce((n, f) => n + (f.removed || 0), 0);
+    const open = files.filter((f) => review.has(f.path));
+    d.appendChild(el('summary', '', `${ic('diff')}<span><b>${files.length} file${files.length === 1 ? '' : 's'} changed</b></span><span class="plus">+${add}</span><span class="minus">−${del}</span>` +
+      `<span class="files-state muted">${open.length ? open.length + ' to review' : 'reviewed'}</span>${ic('chevright')}`));
+    const list = el('div', 'files-list');
+    files.forEach((f) => {
+      const r = el('div', 'frow'); r.dataset.path = f.path;
+      const name = el('button', 'fname', `<span class="fst ${f.status}">${f.status === 'A' ? 'new' : f.status === 'D' ? 'deleted' : ''}</span><span class="fp">${esc(f.path)}</span>`); name.type = 'button'; name.title = 'Show the changes';
+      name.onclick = () => vscode.postMessage({ type: 'fileAction', action: 'diff', path: f.path, index: idx });
+      r.appendChild(name);
+      r.appendChild(el('span', 'fnum', f.binary ? 'binary' : `<span class="plus">+${f.added}</span> <span class="minus">−${f.removed}</span>`));
+      const acts = el('span', 'facts');
+      if (review.has(f.path)) {
+        acts.appendChild(iconBtn('check', 'Keep this file', () => vscode.postMessage({ type: 'fileAction', action: 'keep', path: f.path, index: idx })));
+        acts.appendChild(iconBtn('undo', 'Undo this file', () => vscode.postMessage({ type: 'fileAction', action: 'undo', path: f.path, index: idx })));
+      } else acts.appendChild(el('span', 'muted small', 'kept'));
+      r.appendChild(acts); list.appendChild(r);
+    });
+    d.appendChild(list);
+    if (open.length) {
+      const row = el('div', 'card-btns');
+      const paths = open.map((f) => f.path);
+      row.appendChild(btn('Keep all', () => vscode.postMessage({ type: 'fileAction', action: 'keepAll', paths, index: idx }), 'btn primary', 'check'));
+      row.appendChild(btn('Undo all', () => vscode.postMessage({ type: 'fileAction', action: 'undoAll', paths, index: idx }), 'btn', 'undo'));
+      row.appendChild(btn('Review in editor', () => vscode.postMessage({ type: 'review' }), 'btn', 'diff'));
+      d.appendChild(row);
+    }
+    return d;
+  }
+  function diffsEl(diffs) {
+    const wrap = el('div', 'diffs');
+    diffs.forEach((x) => {
+      const d = el('details', 'diff'); d.dataset.key = 'diff:' + x.id;
+      const add = x.lines.filter((l) => l[0] === '+').length, del = x.lines.filter((l) => l[0] === '-').length;
+      d.appendChild(el('summary', '', `${ic('diff')}<span class="fp">${esc(x.path)}</span><span class="plus">+${add}</span><span class="minus">−${del}</span>${ic('chevright')}`));
+      const pre = el('pre', 'diff-body');
+      pre.innerHTML = x.lines.map((l) => `<span class="dl ${l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : ''}"><i>${l[2] || ''}</i>${esc(l[0] + ' ' + l[1])}</span>`).join('') + (x.omitted ? `<span class="dl muted">… ${x.omitted} more lines</span>` : '');
+      d.appendChild(pre);
+      d.querySelector('summary .fp').onclick = (e) => { e.preventDefault(); vscode.postMessage({ type: 'openFile', path: x.path }); };
+      wrap.appendChild(d);
+    });
+    return wrap;
+  }
+  function partsEl(m, idx, live) {
+    const box = document.createDocumentFragment();
+    (m.notices || []).forEach((n) => box.appendChild(el('div', 'notice ' + esc(n.level), ic('warn') + `<span>${esc(n.text)}</span>`)));
+    if (m.diffs && m.diffs.length && !(m.files && m.files.length)) box.appendChild(diffsEl(m.diffs));
+    if (m.sources && m.sources.length) {
+      const d = el('details', 'sources'); d.dataset.key = 'sources';
+      d.appendChild(el('summary', '', `${ic('globe')}<span>${m.sources.length} source${m.sources.length === 1 ? '' : 's'}</span>${ic('chevright')}`));
+      const list = el('ol', 'src-list');
+      m.sources.forEach((x) => { const li = el('li', '', `<a href="#" title="${esc(x.url)}">${esc(x.title)}</a> <span class="muted">${esc(x.host)}</span>`); li.querySelector('a').onclick = (e) => { e.preventDefault(); vscode.postMessage({ type: 'openWeb', url: x.url }); }; list.appendChild(li); });
+      d.appendChild(list); box.appendChild(d);
+    }
+    if (m.artifacts && m.artifacts.length) {
+      const row = el('div', 'artifacts');
+      m.artifacts.forEach((x) => row.appendChild(btn(x.title + (x.label && x.label !== x.title ? ' · ' + x.label : ''), () => x.url && vscode.postMessage({ type: 'openWeb', url: x.url }), 'chip art', 'file')));
+      box.appendChild(row);
+    }
+    (m.asks || []).forEach((a) => box.appendChild(askEl(a, live)));
+    if (m.files && m.files.length) box.appendChild(filesEl(m, idx));
+    if (m.plan && !live && m.text && idx === lastIdx()) {
+      const row = el('div', 'card-btns plan-go');
+      row.appendChild(btn('Carry out the plan', () => vscode.postMessage({ type: 'approvePlan' }), 'btn primary', 'play'));
+      row.appendChild(btn('Change the plan', () => { input.focus(); }, 'btn', 'edit'));
+      box.appendChild(row);
+    }
+    return box;
+  }
+  let lastMessages = [];
+  const lastIdx = () => lastMessages.length - 1;
+  /** Fill (or refill while streaming) an assistant message, keeping open/closed panels as they were. */
+  function fillAssistant(wrap, m, idx, live) {
+    const opened = {}; wrap.querySelectorAll('details[data-key]').forEach((d) => (opened[d.dataset.key] = d.open));
+    const stepsBox = wrap.querySelector('.steps-wrap'), old = stepsBox.querySelector('details'), was = old ? old.open : !S().focusView;
+    stepsBox.innerHTML = ''; if (m.steps && m.steps.length) { const d = stepsEl(m.steps); d.open = live ? was : (old ? was : !S().focusView); stepsBox.appendChild(d); }
+    const body = wrap.querySelector('.body'), waiting = (m.asks || []).some((a) => a.state === 'open');
+    if (m.text || !waiting) fillBody(body, m.text, live); else body.innerHTML = '';
+    body.dataset.raw = m.text || '';
+    const parts = wrap.querySelector('.parts'); parts.innerHTML = ''; parts.appendChild(partsEl(m, idx, live));
+    parts.querySelectorAll('details[data-key]').forEach((d) => { if (d.dataset.key in opened) d.open = opened[d.dataset.key]; });
+    const cr = wrap.querySelector('.credits'); if (cr) cr.textContent = m.credits != null ? `${m.credits} credits` : '';
+    const tag = wrap.querySelector('.mtag'); if (tag && m.model) { tag.textContent = m.model; delete tag.dataset.fb; }
+  }
+  /** Redraw the change lists after a file was kept or undone. */
+  function refreshFiles() { lastMessages.forEach((m, i) => { if (!m.files || !m.files.length) return; const w = thread.querySelector(`.msg.assistant[data-idx="${i}"]`); if (!w) return;
+    const d = w.querySelector('details.files'); if (d) { const open = d.open; const n = filesEl(m, i); n.open = open; d.replaceWith(n); } }); }
 
   // "[voice message] text\n[attached: a, b]\n[+ editor context]" -> text plus tags
   function splitUser(text) {
@@ -127,6 +285,7 @@
     if (/^\[voice message\]\s?/.test(t)) { tags.push(['mic', 'Voice message']); t = t.replace(/^\[voice message\]\s?/, ''); }
     t = t.replace(/\n?\[attached: ([^\]]*)\]/g, (_, list) => { list.split(',').forEach((f) => tags.push([/\.(png|jpe?g|gif|webp|bmp)$/i.test(f.trim()) ? 'image' : 'file', f.trim()])); return ''; });
     t = t.replace(/\n?\[\+ editor context\]/g, () => { tags.push(['filecode', 'Editor context']); return ''; });
+    t = t.replace(/\n?\[plan first\]/g, () => { tags.push(['plan', 'Plan first']); return ''; });
     return { text: t.trim(), tags };
   }
 
@@ -142,6 +301,7 @@
       if (S().timestamps && extra.at) { const t = document.createElement('span'); t.className = 'ts'; t.textContent = fmtTime(extra.at); meta.appendChild(t); }
       meta.appendChild(iconBtn('copy', 'Copy message', (b) => { navigator.clipboard.writeText(u.text); flashCheck(b, 'copy'); }));
       meta.appendChild(iconBtn('edit', 'Edit and resend', () => { input.value = u.text; autoGrow(); input.focus(); }));
+      if (extra.cp && extra.idx != null) meta.appendChild(iconBtn('rewind', 'Rewind files to before this message', () => vscode.postMessage({ type: 'rewind', index: extra.idx })));
       wrap.appendChild(bubble); wrap.appendChild(meta);
       wrap.dataset.text = u.text;
     } else if (role === 'assistant') {
@@ -150,12 +310,18 @@
       if (!extra.plain) { const tag = document.createElement('span'); tag.className = 'mtag'; tag.textContent = extra.model || chatModelLabel; if (!extra.model) tag.dataset.fb = '1'; who.appendChild(tag); }
       if (S().timestamps && extra.at) { const t = document.createElement('span'); t.className = 'ts'; t.textContent = fmtTime(extra.at); who.appendChild(t); }
       wrap.appendChild(who);
-      liveSteps = document.createElement('div'); liveSteps.className = 'steps-wrap'; if (extra.steps && extra.steps.length) liveSteps.appendChild(stepsEl(extra.steps)); wrap.appendChild(liveSteps);
-      body = document.createElement('div'); body.className = 'body'; fillBody(body, text, extra.live); wrap.appendChild(body);
-      const foot = document.createElement('div'); foot.className = 'afoot';
+      if (extra.idx != null) wrap.dataset.idx = extra.idx;
+      wrap.appendChild(el('div', 'steps-wrap'));
+      body = el('div', 'body'); wrap.appendChild(body);
+      wrap.appendChild(el('div', 'parts'));
+      const foot = el('div', 'afoot');
       foot.appendChild(iconBtn('copy', 'Copy reply', (b) => { navigator.clipboard.writeText(body.dataset.raw || body.innerText); flashCheck(b, 'copy'); }));
-      if (extra.credits != null) { const c = document.createElement('span'); c.className = 'ts'; c.textContent = `${extra.credits} credits`; foot.appendChild(c); }
-      body.dataset.raw = text || ''; wrap.appendChild(foot);
+      foot.appendChild(el('span', 'ts credits'));
+      wrap.appendChild(foot);
+      fillAssistant(wrap, Object.assign({ text }, extra), extra.idx, extra.live);
+    } else if (role === 'note') {
+      wrap.innerHTML = `<span class="rule"></span><span class="note-t">${ic('spark')}${esc(text)}</span><span class="rule"></span>`;
+      thread.appendChild(wrap); return wrap;
     } else {
       wrap.innerHTML = `<span class="note-ic">${ic(role === 'error' ? 'warn' : 'info')}</span>`;
       body = document.createElement('div'); body.className = 'body'; body.textContent = text; wrap.appendChild(body);
@@ -180,15 +346,15 @@
   }
 
   function load(chat, busy) {
-    thread.innerHTML = ''; liveEl = null;
+    thread.innerHTML = ''; liveEl = null; liveWrap = null; liveIdx = -1; lastMessages = (chat && chat.messages) || [];
     chatModelLabel = (chat && chat.threadId && chat.model && chat.model.label) || '';
     vscode.setState({ chatId: chat ? chat.threadId || chat.id : null });
     $('title').textContent = (chat && chat.title) || 'New chat';
     if (!chat || !chat.messages.length) { thread.appendChild(emptyState()); renderModel(); return; }
     chat.messages.forEach((m, i) => {
       const lastOne = i === chat.messages.length - 1;
-      const el = addMessage(m.role, m.text, Object.assign({}, m, { live: lastOne && busy }));
-      if (lastOne && m.role === 'assistant') liveEl = el;
+      const b = addMessage(m.role, m.text, Object.assign({}, m, { live: lastOne && busy, idx: i }));
+      if (lastOne && m.role === 'assistant') { liveEl = b; liveWrap = b.parentElement; liveIdx = i; }
     });
     toBottom(true);
   }
@@ -197,10 +363,12 @@
   const sel = () => state.selection || {};
   function renderModel() {
     const next = state.modelInfo || { label: 'Default', tip: '' };
-    const inUse = (state.hasSession && state.chatModel) || next;
-    $('modelLabel').textContent = inUse.label;
-    $('modelBtn').title = [inUse.tip, state.hasSession ? 'This chat keeps its model. The picker applies to new chats.' : 'Click to change model, reasoning and speed.'].filter(Boolean).join('\n');
-    $('modelNote').textContent = state.hasSession && state.chatModel && next.label !== inUse.label ? 'New chats: ' + next.label : '';
+    const inUse = (state.hasSession && state.chatModel) || next, sw = state.switchTo;
+    $('modelLabel').textContent = sw ? sw.label : inUse.label;
+    $('modelBtn').classList.toggle('pending', !!sw);
+    $('modelBtn').title = [(sw || inUse).tip, state.hasSession ? 'Change the model, reasoning or speed at any time. It applies from your next message.' : 'Click to change model, reasoning and speed.'].filter(Boolean).join('\n');
+    $('modelNote').textContent = sw ? `Next message switches from ${inUse.label}` : '';
+    $('modelNote').title = sw ? 'The chat continues in a copy of this session on the new model. The first reply after a switch costs more, because the new model reads the whole conversation once.' : '';
     const show = S().showModel !== false;
     $('chatModel').textContent = show ? inUse.label : '';
     document.body.classList.toggle('no-mtag', !show);
@@ -234,7 +402,34 @@
     $('keys').textContent = (S().ctrlEnter ? 'Ctrl+Enter to send' : 'Enter to send') + '  ·  / commands  ·  @ files';
     if (S().width) document.documentElement.style.setProperty('--w', Math.max(480, +S().width) + 'px');
     if (!$('picker').classList.contains('hidden')) renderPicker();
+    if (!$('opts').classList.contains('hidden')) renderOpts();
+    $('optsBtn').classList.toggle('on', !!(state.options && (state.options.plan || state.options.worktree || state.options.approvals)));
+    renderQueue(); refreshFiles();
+    input.placeholder = state.busy ? 'Type your next message. It is sent when this reply finishes.' : 'Ask anything about your code';
   }
+  function renderQueue() {
+    const q = $('queue'), items = state.queue || []; q.innerHTML = '';
+    items.forEach((t, i) => { const r = el('div', 'qrow', `${ic('clock')}<span>${esc(String(t).split('\n')[0])}</span>`); r.appendChild(iconBtn('close', 'Remove from queue', () => vscode.postMessage({ type: 'unqueue', index: i }), 'ib sm')); q.appendChild(r); });
+    q.classList.toggle('hidden', !items.length);
+  }
+
+  // ---------------- chat options
+  function renderOpts() {
+    const p = $('opts'), o = state.options || {}; p.innerHTML = '';
+    const row = (key, label, desc, on, opt = {}) => {
+      const b = el('button', 'pick-row toggle' + (on ? ' on' : '') + (opt.disabled ? ' disabled' : ''), `<span class="sw${on ? ' on' : ''}"><i></i></span><span class="pl">${esc(label)}</span><small>${esc(desc)}</small>`);
+      b.type = 'button'; b.setAttribute('role', 'switch'); b.setAttribute('aria-checked', String(!!on)); if (opt.disabled) b.disabled = true;
+      b.onclick = (e) => { e.stopPropagation(); vscode.postMessage({ type: 'option', key, value: !on }); }; p.appendChild(b);
+    };
+    row('plan', 'Plan first', 'Get a plan to approve before any edit', o.plan);
+    row('approvals', 'Pause for approvals', 'Approve risky steps on perplexity.ai', o.approvals);
+    row('checkpoints', 'Checkpoints', o.canCheckpoint ? 'Snapshot files so you can undo and rewind' : 'Needs Git and an open folder', o.checkpoints && o.canCheckpoint, { disabled: !o.canCheckpoint });
+    row('worktree', 'Separate worktree', state.hasSession ? 'For new chats only' : 'Keep this chat’s edits out of your checkout', o.worktree, { disabled: state.hasSession });
+    row('incognito', 'Incognito', 'New chats are not saved to your history', o.incognito);
+    row('stepOutput', 'Show step output', 'Show commands and their output in steps', o.stepOutput);
+  }
+  $('optsBtn').onclick = (e) => { e.stopPropagation(); const box = $('opts'); const show = box.classList.contains('hidden'); box.classList.toggle('hidden', !show); if (show) { $('picker').classList.add('hidden'); renderOpts(); } };
+  document.addEventListener('click', (e) => { if (!e.target.closest('#opts') && !e.target.closest('#optsBtn')) $('opts').classList.add('hidden'); });
 
   // ---------------- model picker
   let pickerView = 'root';
@@ -255,7 +450,8 @@
         if (m && m.speeds && m.speeds.length) row('Speed', s.speed || 'Normal', go('speed'), { nav: 1 });
       }
       row('Reset to default', '', () => setSel({ mode: '', model: '', effort: '', speed: '' }));
-      const n = document.createElement('div'); n.className = 'pick-note'; n.textContent = 'Applies to new chats.'; p.appendChild(n);
+      const n = document.createElement('div'); n.className = 'pick-note';
+      n.textContent = state.hasSession ? 'Applies to this chat from your next message (it continues in a copy of the session), and to new chats.' : 'Applies to this chat and new chats.'; p.appendChild(n);
     } else {
       row({ modes: 'Preset', models: 'Model', effort: 'Reasoning', speed: 'Speed' }[pickerView], '', go('root'), { back: 1 });
       if (pickerView === 'modes') state.models.modes.forEach((x) => row(x.label, x.description, () => { setSel({ mode: x.mode, model: '', effort: '', speed: '' }); pickerView = 'root'; }, { on: s.mode === x.mode }));
@@ -298,7 +494,7 @@
   const autoGrow = () => { input.style.height = 'auto'; input.style.height = Math.min(260, input.scrollHeight) + 'px'; };
 
   // ---------------- popup: slash commands and @-mentions
-  let popIdx = 0, popItems = [], popKind = null, mentionTimer;
+  let popIdx = 0, popItems = [], popKind = null, mentionTimer, mentionQuery = '';
   function currentToken() {
     const before = input.value.slice(0, input.selectionStart);
     const m = /(^|\s)@([^\s@]*)$/.exec(before); if (m) return { kind: 'mention', q: m[2], start: before.length - m[2].length - 1 };
@@ -309,15 +505,15 @@
     const tok = currentToken(), box = $('slash');
     if (!tok) { box.classList.add('hidden'); popItems = []; popKind = null; return; }
     popKind = tok.kind;
-    if (tok.kind === 'slash') { popItems = state.slash.filter(([c]) => c.startsWith(tok.q)).map(([c, d]) => ({ label: c, desc: d, value: c + ' ' })); drawPopup(); }
-    else { clearTimeout(mentionTimer); mentionTimer = setTimeout(() => vscode.postMessage({ type: 'mentionSearch', query: tok.q }), 120); }
+    if (tok.kind === 'slash') { popItems = state.slash.filter(([c]) => c.startsWith(tok.q)).map(([c, d, k]) => ({ label: c, desc: d, value: c + ' ', custom: k === 'custom' })); drawPopup(); }
+    else { clearTimeout(mentionTimer); mentionQuery = tok.q; mentionTimer = setTimeout(() => vscode.postMessage({ type: 'mentionSearch', query: tok.q }), 120); }
   }
   function drawPopup() {
     const box = $('slash');
     if (!popItems.length && popKind !== 'mention') { box.classList.add('hidden'); return; }
     popIdx = Math.min(popIdx, Math.max(0, popItems.length - 1)); box.innerHTML = ''; box.classList.remove('hidden');
     popItems.forEach((it, i) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'pick-row' + (i === popIdx ? ' on' : '');
-      b.innerHTML = (popKind === 'mention' ? ic('file') : '') + `<span class="pl">${esc(it.label)}</span><small>${esc(it.desc || '')}</small>`; b.onmousedown = (e) => { e.preventDefault(); choose(i); }; box.appendChild(b); });
+      b.innerHTML = (popKind === 'mention' ? ic(it.icon || 'file') : it.custom ? ic('bolt') : '') + `<span class="pl">${esc(it.label)}</span><small>${esc(it.desc || '')}</small>`; b.onmousedown = (e) => { e.preventDefault(); choose(i); }; box.appendChild(b); });
     if (popKind === 'mention') { const b = document.createElement('button'); b.type = 'button'; b.className = 'pick-row'; b.innerHTML = ic('search') + '<span class="pl">Browse…</span><small>pick files or folders</small>';
       b.onmousedown = (e) => { e.preventDefault(); removeMentionToken(); $('slash').classList.add('hidden'); vscode.postMessage({ type: 'pickMention' }); }; box.appendChild(b); }
     const cur = box.querySelector('.on'); if (cur) cur.scrollIntoView({ block: 'nearest' });
@@ -335,8 +531,7 @@
   // ---------------- send / keys
   function submit() {
     const v = input.value.trim(); if (!v && !(state.attachments || []).length) return;
-    if (state.busy) return;
-    const m = /^(\/[a-z]+)(?:\s+([\s\S]*))?$/.exec(v);
+    const m = /^(\/[\w-]+)(?:\s+([\s\S]*))?$/.exec(v);
     if (m && state.slash.some(([c]) => c === m[1])) vscode.postMessage({ type: 'slash', cmd: m[1], arg: (m[2] || '').trim() });
     else { vscode.postMessage({ type: 'send', text: input.value, includeContext: ctxOn }); setCtx(false); }
     input.value = ''; autoGrow(); $('slash').classList.add('hidden'); popItems = [];
@@ -429,9 +624,11 @@
       case 'load': load(m.chat, m.busy); break;
       case 'state': state = Object.assign(state, m); renderState(); break;
       case 'stream':
-        if (liveEl) { fillBody(liveEl, m.text, true); liveEl.dataset.raw = m.text || ''; }
-        if (liveSteps && m.steps && m.steps.length) { const old = liveSteps.querySelector('details'); const open = old ? old.open : !S().focusView; liveSteps.innerHTML = ''; const d = stepsEl(m.steps); d.open = open; liveSteps.appendChild(d); }
+        if (liveWrap && m.msg) { lastMessages[liveIdx] = m.msg; fillAssistant(liveWrap, m.msg, liveIdx, true); }
         toBottom(); break;
+      case 'rewound':
+        card('ok', 'rewind', `<b>Rewound ${m.count} file${m.count === 1 ? '' : 's'}</b> to before that message. The conversation is unchanged.`, [['Undo rewind', () => vscode.postMessage({ type: 'undoRewind' }), true]]);
+        break;
       case 'status': setStatus(m.text); break;
       case 'error': addMessage('error', m.text); break;
       case 'info': addMessage('info', m.text); break;
@@ -440,7 +637,9 @@
       case 'history': renderHistory(m); break;
       case 'openHistory': openHistory(m.search || ''); break;
       case 'openPicker': openPicker(); break;
-      case 'mentions': if (popKind === 'mention') { popItems = m.items.map((f) => ({ label: f, value: f })); drawPopup(); } break;
+      case 'mentions': if (popKind === 'mention') {
+        const q = mentionQuery.toLowerCase(), sp = (state.specials || []).filter(([n]) => n.startsWith(q)).map(([n, d]) => ({ label: '@' + n, value: n, desc: d, icon: { problems: 'warn', diff: 'diff', selection: 'filecode', tabs: 'steps' }[n] || 'at' }));
+        popItems = sp.concat(m.items.map((f) => ({ label: f, value: f }))); drawPopup(); } break;
       case 'insertText':
         if (m.replace) input.value = '';
         insertAtCursor(m.text); if (m.send) submit(); break;

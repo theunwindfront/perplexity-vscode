@@ -17,6 +17,9 @@ The extension is plain JavaScript with no build step and no runtime dependencies
 |---|---|
 | `package.json` | The extension manifest: commands, menus, keybindings, settings and the Sessions view. |
 | `src/extension.js` | Runs in the editor. Starts the CLI, reads its event stream, and owns the Sessions side bar, chat tabs, commands and project history. |
+| `src/checkpoints.js` | Snapshots of the project folder, kept in a separate Git object store in the extension's storage. Used by review and rewind. |
+| `src/review.js` | Change review: Keep and Undo per file and per block, the highlights and buttons in the editor, and the before/after diff view. |
+| `src/linediff.js` | The line diff used by change review. No dependencies. |
 | `media/main.js` | Runs inside each chat tab. Draws messages, the message box, the model picker and the popups. |
 | `media/main.css` | Styles for the chat tab. |
 | `media/logo.*`, `media/icon.svg` | The logo and the activity bar icon. |
