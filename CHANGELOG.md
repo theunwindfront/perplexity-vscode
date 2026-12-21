@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.2 - 2026-12-21
+
+- **Automatic Web fallback on out-of-credits** (`perplexity.openWebOnNoCredits`, on by default): when a turn fails because Computer credits are exhausted, the extension copies your prompt to the clipboard, opens Perplexity Web automatically (pre-filling shorter prompts), and shows a quick-action notice. Added a **Web fallback** toggle to the chat options menu.
+- **Lowest-credit Economy default** (`perplexity.economyModel`, default `pplx_asi_glm` / `Computer-1`): Economy mode now defaults to the lowest-credit model (`Computer-1`), with options for `GLM 5.3` (`pplx_asi_glm_5_3`) and `Light` (`light`).
+- **Mid-chat switch warning:** when Economy mode is on, switching models in an existing session shows a note that the next reply forks the session and uses extra credits.
+- **Updated Limits documentation** in `README.md` to explain upstream CLI boundaries and the new automatic Web fallback.
+
 ## 1.1.1 - 2026-12-21
 
 - **Economy mode** (`perplexity.economy`, on by default): defaults new chats without an explicit model choice to `Light`, skips automatic editor context, limits added `@`-mention and editor context to 12,000 characters, and asks for concise replies with minimal tool calls. Active sessions keep their current model so they do not fork.

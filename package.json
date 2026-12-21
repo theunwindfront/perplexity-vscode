@@ -2,7 +2,7 @@
   "name": "perplexity-chat",
   "displayName": "Perplexity Chat",
   "description": "Perplexity Computer in VS Code and Antigravity: a Sessions side bar, chats in editor tabs, model picker, voice, images, @-mentions, slash commands, fix-with actions and change review. Uses the Perplexity CLI.",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "publisher": "theunwindfront",
   "license": "MIT",
   "engines": {
@@ -781,7 +781,27 @@
         "perplexity.economy": {
           "type": "boolean",
           "default": true,
-          "description": "Prefer Light for new chats without a model choice. Skip automatic editor context, limit added text to 12,000 characters and request concise replies. Does not switch active sessions."
+          "description": "Prefer the lowest-credit economy model for new chats without a model choice. Skip automatic editor context, limit added text to 12,000 characters and request concise replies. Does not switch active sessions."
+        },
+        "perplexity.economyModel": {
+          "type": "string",
+          "default": "pplx_asi_glm",
+          "enum": [
+            "pplx_asi_glm",
+            "pplx_asi_glm_5_3",
+            "light"
+          ],
+          "enumDescriptions": [
+            "Computer-1 — uses the fewest credits",
+            "GLM 5.3 — uses the fewest credits",
+            "Light preset (Claude Sonnet 5.5) — balanced low cost"
+          ],
+          "description": "Model or mode used for new unconfigured chats when Economy mode is on."
+        },
+        "perplexity.openWebOnNoCredits": {
+          "type": "boolean",
+          "default": true,
+          "description": "When Computer credits run out, copy the prompt to the clipboard and automatically open Perplexity Web to continue there."
         },
         "perplexity.model": {
           "type": "string",

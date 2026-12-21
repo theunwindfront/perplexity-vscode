@@ -57,7 +57,8 @@ This is an independent, community-made extension. It is not published by Perplex
 - **Questions:** when Perplexity asks you something, the question appears as a card with its options and a text box. Answers marked as secret are sent but not shown or saved.
 - **Message queue:** type your next message while a reply is running. It's sent when the reply finishes, and you can remove it from the queue before then.
 - **Chat options** (the sliders button):
-  - **Economy** (on by default): uses Light for new chats without a model choice, skips automatic editor context, caps added context at 12,000 characters and asks for concise replies. Active sessions keep their current model. Toggle it from the menu, with `/economy on|off`, or via `perplexity.economy`.
+  - **Economy** (on by default): uses the lowest-credit model (`Computer-1`, configurable via `perplexity.economyModel`) for new chats without a model choice, skips automatic editor context, caps added context at 12,000 characters and asks for concise replies. Active sessions keep their current model. Toggle it from the menu, with `/economy on|off`, or via `perplexity.economy`.
+  - **Web fallback** (on by default): if Computer credits run out, copies your prompt to the clipboard and automatically opens Perplexity Web (`perplexity.openWebOnNoCredits`) so you can keep working without losing your prompt.
   - **Plan first:** Perplexity replies with a plan and waits. Carry out the plan with one click, or change it.
   - **Pause for approvals:** risky steps wait for your approval instead of being declined. The chat links to the request on perplexity.ai and picks up the result once you've approved it.
   - **Separate worktree:** a new chat works in its own Git worktree, so its edits stay out of your checkout.
@@ -92,17 +93,20 @@ This is an independent, community-made extension. It is not published by Perplex
 
 ## Install
 
-1. Download `perplexity-chat-1.1.1.vsix` from the [latest release](https://github.com/theunwindfront/perplexity-vscode/releases/latest).
+1. Download `perplexity-chat-1.1.2.vsix` from the [latest release](https://github.com/theunwindfront/perplexity-vscode/releases/latest).
 2. Install it:
-   - **VS Code:** run `code --install-extension perplexity-chat-1.1.1.vsix`.
+   - **VS Code:** run `code --install-extension perplexity-chat-1.1.2.vsix`.
    - **Antigravity:** open Extensions, choose "…", then "Install from VSIX…".
 3. Sign in to the CLI once with `perplexity login`.
 
 ## Limits
 
+These are upstream limits of the Perplexity CLI itself, with how this extension handles them:
+
+- **Out of Computer credits / Web mode:** the Perplexity CLI only exposes Computer sessions (there is no CLI streaming API for Perplexity Web). When Computer credits run out, this extension copies your prompt to the clipboard and automatically opens Perplexity Web (`perplexity.openWebOnNoCredits`, on by default) so you can continue immediately.
 - **Approvals are granted on perplexity.ai:** the CLI has no way to approve a request from a script. With Pause for approvals on, the chat shows the request, links to it, and continues once you approve it there. With it off, requests are declined and the turn keeps going. Questions are answered in the chat either way.
 - **Edits are made, not proposed:** Perplexity writes to your files during the turn, so Keep and Undo act after the fact. Undo can't tell Perplexity's edits apart from edits you make to the same file while a reply is running.
-- **A model switch makes a new session:** the CLI can't change the model of an existing session, so each switch continues in a copy. The first reply after a switch costs more, because the new model reads the whole conversation once. The old session is archived (setting `perplexity.archiveSessionAfterModelSwitch`).
+- **A model switch makes a new session:** the CLI can't change the model of an existing session, so each switch continues in a copy. The first reply after a switch costs more, because the new model reads the whole conversation once. With Economy mode on, the chat warns you before you send that forked turn. The old session is archived (setting `perplexity.archiveSessionAfterModelSwitch`).
 - **Project sessions:** sessions from other devices show up only when the folder belongs to a Perplexity Project, which is the case for GitHub checkouts. For other folders, add sessions by hand.
 
 ## Support the project

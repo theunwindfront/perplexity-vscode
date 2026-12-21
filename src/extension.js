@@ -281,7 +281,11 @@ class ChatHost {
   setModel(selection) {
     this.store.selection = selection; // new chats use it too
     const c = this.chat;
-    if (c && c.threadId) { c.pendingModel = selection; if (!this.pendingSwitch()) delete c.pendingModel; }
+    if (c && c.threadId) {
+      c.pendingModel = selection;
+      if (!this.pendingSwitch()) delete c.pendingModel;
+      else if (cfg().get('economy') !== false) this.post({ type: 'status', text: 'Note: switching models forks this session and uses extra credits on the next reply.' });
+    }
     this.ext.broadcastState();
   }
 
@@ -295,7 +299,7 @@ class ChatHost {
       title: this.title(), hasSession: !!(this.chat && this.chat.threadId), url: this.chat && this.chat.url,
       modelInfo: this.ext.describeModel(), chatModel: (this.chat && this.chat.threadId && this.chat.model) || null, switchTo: sw,
       review: this.ext.review ? this.ext.review.pending() : [], queue: this.queue.map((q) => q.display || q.text || '(attachment)'),
-      options: { economy: c.get('economy') !== false, plan: this.planFirst, worktree: this.worktree, approvals: c.get('onInteraction') === 'fail', incognito: this.store.incognito,
+      options: { economy: c.get('economy') !== false, webFallback: c.get('openWebOnNoCredits') !== false, plan: this.planFirst, worktree: this.worktree, approvals: c.get('onInteraction') === 'fail', incognito: this.store.incognito,
         checkpoints: c.get('checkpoints') !== false, canCheckpoint: !!this.ext.checkpoints, stepOutput: c.get('stepOutput') !== false },
       settings: { ctrlEnter: c.get('useCtrlEnterToSend'), escStops: c.get('escapeStopsPerplexity'), timestamps: c.get('showMessageTimestamps'),
         scrollOnSend: c.get('scrollToBottomOnSend'), focusView: c.get('focusView'), attachOpenFile: c.get('attachOpenFile'), showModel: c.get('showModelInChat'), width: c.get('transcriptWidth') } });
@@ -452,6 +456,8 @@ class ChatHost {
       case 'checkpoints': await cfg().update('checkpoints', !!value, vscode.ConfigurationTarget.Global); break;
       case 'economy': await cfg().update('economy', !!value, vscode.ConfigurationTarget.Global);
         say(value ? 'Economy on. Existing sessions keep their model.' : 'Economy off.'); break;
+      case 'webFallback': await cfg().update('openWebOnNoCredits', !!value, vscode.ConfigurationTarget.Global);
+        say(value ? 'Web fallback on: opens Perplexity Web automatically if Computer credits run out.' : 'Web fallback off: shows a button instead of opening Perplexity Web automatically.'); break;
       case 'stepOutput': await cfg().update('stepOutput', !!value, vscode.ConfigurationTarget.Global); break;
     }
     this.sendState();
@@ -762,7 +768,23 @@ class ChatHost {
       this.proc = null; this.ext.updateContext();
       const chat = this.chat, asks = (answer.asks || []).filter((a) => a.state === 'open');
       if (startError) this.post({ type: 'error', text: 'Could not start the perplexity CLI: ' + startError.message + '. Check the perplexity.cliPath setting.' });
-      if (!answer.text && code !== 0 && !asks.length) answer.text = '(No answer. ' + (this.lastError || stderr.trim().split('\n').pop() || (startError ? startError.message : 'exit code ' + code)) + ')';
+      const errText = (this.lastError || '') + '\n' + stderr;
+      const outOfCredits = code !== 0 && !this.stopped && /(?:out of|no|insufficient|exhausted)\s+(?:computer\s+)?credits|credit balance/i.test(errText);
+      if (outOfCredits) {
+        await vscode.env.clipboard.writeText(prompt);
+        const webUrl = prompt.length <= 1800
+          ? `https://www.perplexity.ai/search?q=${encodeURIComponent(prompt)}`
+          : 'https://www.perplexity.ai/';
+        const autoOpen = cfg().get('openWebOnNoCredits') !== false;
+        if (autoOpen) await vscode.env.openExternal(vscode.Uri.parse(webUrl));
+        answer.text = (answer.text ? answer.text + '\n\n' : '') +
+          'Out of Computer credits. Your prompt was copied to the clipboard' +
+          (autoOpen ? ' and opened in Perplexity Web so you can continue there.' : '. Open Perplexity Web to continue there.');
+        vscode.window.showWarningMessage('Out of Computer credits. Prompt copied for Perplexity Web.', 'Open in Web', 'Copy Prompt').then((b) => {
+          if (b === 'Open in Web') vscode.env.openExternal(vscode.Uri.parse(webUrl));
+          else if (b === 'Copy Prompt') vscode.env.clipboard.writeText(prompt);
+        });
+      } else if (!answer.text && code !== 0 && !asks.length) answer.text = '(No answer. ' + (this.lastError || stderr.trim().split('\n').pop() || (startError ? startError.message : 'exit code ' + code)) + ')';
       try {
         if (before && cps) {
           this.post({ type: 'status', text: 'Checking what changed…' });
@@ -1078,7 +1100,7 @@ class Extension {
       if (m && sel.speed) { const sp = (m.speeds || []).find((x) => x.label.toLowerCase() === sel.speed.toLowerCase()); if (sp) id = sp.model; }
       a.push('-m', id);
     } else if (cfg().get('model')) a.push('-m', cfg().get('model'));
-    else if (!sel.effort && cfg().get('economy') !== false) a.push('-m', 'light');
+    else if (!sel.effort && cfg().get('economy') !== false) a.push('-m', cfg().get('economyModel') || 'pplx_asi_glm');
     else if (explicit) { const d = this.models && this.models.modes.find((x) => x.default); a.push('-m', d ? d.mode : 'standard'); }
     if (sel.effort && !sel.mode) a.push('--effort', sel.effort);
     return a;
@@ -1093,7 +1115,11 @@ class Extension {
     let mode = picked.mode || '', id = picked.model || '';
     const isDefault = (!spec || asSelection) && !mode && !id;
     const out = { head: '', name: '', effort: '', speed: '', tip: '' };
-    if (isDefault && !picked.effort && !cfg().get('model') && cfg().get('economy') !== false) mode = 'light';
+    if (isDefault && !picked.effort && !cfg().get('model') && cfg().get('economy') !== false) {
+      const eco = cfg().get('economyModel') || 'pplx_asi_glm';
+      if (M ? M.modes.some((x) => x.mode === eco) : /^(light|standard|high|ultra)$/.test(eco)) mode = eco;
+      else id = eco;
+    }
     if (!M) { out.head = mode ? cap(mode) : id ? '' : 'Default'; out.name = id; out.label = [out.head, out.name, picked.effort, picked.speed].filter(Boolean).join(' · ') || 'Default'; return out; }
     if (isDefault && cfg().get('model')) id = cfg().get('model');            // perplexity.model setting
     if (id && M.modes.some((x) => x.mode === id)) { mode = id; id = ''; }     // a preset given by name
