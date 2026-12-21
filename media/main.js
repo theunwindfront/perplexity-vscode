@@ -421,6 +421,7 @@
       b.type = 'button'; b.setAttribute('role', 'switch'); b.setAttribute('aria-checked', String(!!on)); if (opt.disabled) b.disabled = true;
       b.onclick = (e) => { e.stopPropagation(); vscode.postMessage({ type: 'option', key, value: !on }); }; p.appendChild(b);
     };
+    row('economy', 'Economy', 'Light default, less context, concise replies', o.economy);
     row('plan', 'Plan first', 'Get a plan to approve before any edit', o.plan);
     row('approvals', 'Pause for approvals', 'Approve risky steps on perplexity.ai', o.approvals);
     row('checkpoints', 'Checkpoints', o.canCheckpoint ? 'Snapshot files so you can undo and rewind' : 'Needs Git and an open folder', o.checkpoints && o.canCheckpoint, { disabled: !o.canCheckpoint });

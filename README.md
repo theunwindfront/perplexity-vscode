@@ -57,13 +57,14 @@ This is an independent, community-made extension. It is not published by Perplex
 - **Questions:** when Perplexity asks you something, the question appears as a card with its options and a text box. Answers marked as secret are sent but not shown or saved.
 - **Message queue:** type your next message while a reply is running. It's sent when the reply finishes, and you can remove it from the queue before then.
 - **Chat options** (the sliders button):
+  - **Economy** (on by default): uses Light for new chats without a model choice, skips automatic editor context, caps added context at 12,000 characters and asks for concise replies. Active sessions keep their current model. Toggle it from the menu, with `/economy on|off`, or via `perplexity.economy`.
   - **Plan first:** Perplexity replies with a plan and waits. Carry out the plan with one click, or change it.
   - **Pause for approvals:** risky steps wait for your approval instead of being declined. The chat links to the request on perplexity.ai and picks up the result once you've approved it.
   - **Separate worktree:** a new chat works in its own Git worktree, so its edits stay out of your checkout.
   - Incognito, checkpoints and step output.
 - **Your own slash commands:** add Markdown files to `.perplexity/commands/` in the project (or in your home folder), and each becomes a command named after its file: `explain.md` is `/explain`. `$ARGUMENTS` is replaced by what you type after the command. Files in `.claude/commands/` work too.
 - **Find in chat:** Ctrl+F (Cmd+F) searches the conversation.
-- **Slash commands** (type `/`): `/new /clear /history /sessions /model /mode /effort /speed /attach /mic /stop /skill /incognito /device /web /export /usage /rename /diff /review /keep /undo /rewind /plan /approvals /worktree /fork /side /pending /refresh /tab /terminal /logs /help`.
+- **Slash commands** (type `/`): `/economy /new /clear /history /sessions /model /mode /effort /speed /attach /mic /stop /skill /incognito /device /web /export /usage /rename /diff /review /keep /undo /rewind /plan /approvals /worktree /fork /side /pending /refresh /tab /terminal /logs /help`.
 - **Other:**
   - You get a notification when a reply finishes while its tab is hidden.
   - A status bar entry opens the chat.
@@ -91,9 +92,9 @@ This is an independent, community-made extension. It is not published by Perplex
 
 ## Install
 
-1. Download `perplexity-chat-1.1.0.vsix` from the [latest release](https://github.com/theunwindfront/perplexity-vscode/releases/latest).
+1. Download `perplexity-chat-1.1.1.vsix` from the [latest release](https://github.com/theunwindfront/perplexity-vscode/releases/latest).
 2. Install it:
-   - **VS Code:** run `code --install-extension perplexity-chat-1.1.0.vsix`.
+   - **VS Code:** run `code --install-extension perplexity-chat-1.1.1.vsix`.
    - **Antigravity:** open Extensions, choose "…", then "Install from VSIX…".
 3. Sign in to the CLI once with `perplexity login`.
 

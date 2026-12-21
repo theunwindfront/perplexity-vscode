@@ -14,6 +14,7 @@ const MAX_LOCAL_CHATS = 200;
 let log; // OutputChannel
 
 const SLASH = [
+  ['/economy', 'Toggle economy mode: /economy on|off'],
   ['/new', 'Start a new chat'], ['/clear', 'Same as /new'], ['/history', 'Show chat history'],
   ['/sessions', 'Show history, optionally filtered: /sessions <text>'],
   ['/model', 'Pick model, reasoning and speed (works mid-chat)'], ['/mode', 'Use a preset: /mode light|standard|high|ultra'],
@@ -127,17 +128,19 @@ function mentionFor(editor) {
 }
 
 /** Expand @path and @path#L1-5 mentions into attached code blocks. */
-async function expandMentions(text, ext) {
+async function expandMentions(text, ext, limit = Infinity) {
   const root = workspaceDir();
   const seen = new Set(); let out = '';
   for (const m of text.matchAll(/(?:^|\s)@(problems|diff|selection|tabs)\b(?![./\\\w-])/g)) {
     if (seen.has('@' + m[1])) continue; seen.add('@' + m[1]);
     out += (await specialMention(m[1], ext)) || '';
+    if (out.length >= limit) return out;
   }
   if (!root) return out;
   for (const raw of text.matchAll(/(?:^|\s)@([\w./\\-]+)(?:#L(\d+)(?:-(\d+))?)?/g)) {
     const m = [...raw]; if (!m[2]) m[1] = m[1].replace(/[.,;:!?)]+$/, '');
-    const key = m[1] + (m[2] || ''); if (seen.has(key) || seen.has('@' + m[1])) continue; seen.add(key);
+    if (out.length >= limit) break;
+    const key = JSON.stringify(m.slice(1)); if (seen.has(key) || seen.has('@' + m[1])) continue; seen.add(key);
     const abs = path.resolve(root, m[1]);
     try {
       const st = fs.statSync(abs);
@@ -145,7 +148,8 @@ async function expandMentions(text, ext) {
       let content = (await vscode.workspace.openTextDocument(abs)).getText();
       let where = m[1];
       if (m[2]) { const a = +m[2], b = m[3] ? +m[3] : a; content = content.split('\n').slice(a - 1, b).join('\n'); where += ` lines ${a}-${b}`; }
-      out += `\n\nContext from ${where}:\n\`\`\`\n${content.slice(0, 80000)}\n\`\`\``;
+      const max = Math.min(80000, Math.max(0, limit - out.length));
+      out += `\n\nContext from ${where}:\n\`\`\`\n${content.slice(0, max)}\n\`\`\``;
     } catch { /* not a file: leave as text */ }
   }
   return out;
@@ -291,7 +295,7 @@ class ChatHost {
       title: this.title(), hasSession: !!(this.chat && this.chat.threadId), url: this.chat && this.chat.url,
       modelInfo: this.ext.describeModel(), chatModel: (this.chat && this.chat.threadId && this.chat.model) || null, switchTo: sw,
       review: this.ext.review ? this.ext.review.pending() : [], queue: this.queue.map((q) => q.display || q.text || '(attachment)'),
-      options: { plan: this.planFirst, worktree: this.worktree, approvals: c.get('onInteraction') === 'fail', incognito: this.store.incognito,
+      options: { economy: c.get('economy') !== false, plan: this.planFirst, worktree: this.worktree, approvals: c.get('onInteraction') === 'fail', incognito: this.store.incognito,
         checkpoints: c.get('checkpoints') !== false, canCheckpoint: !!this.ext.checkpoints, stepOutput: c.get('stepOutput') !== false },
       settings: { ctrlEnter: c.get('useCtrlEnterToSend'), escStops: c.get('escapeStopsPerplexity'), timestamps: c.get('showMessageTimestamps'),
         scrollOnSend: c.get('scrollToBottomOnSend'), focusView: c.get('focusView'), attachOpenFile: c.get('attachOpenFile'), showModel: c.get('showModelInChat'), width: c.get('transcriptWidth') } });
@@ -446,6 +450,8 @@ class ChatHost {
         say(value ? 'Perplexity now pauses when it needs approval. You approve on perplexity.ai and the chat picks up the result.' : 'Approval requests are declined automatically so the turn keeps going.'); break;
       case 'incognito': this.store.incognito = !!value; return this.ext.broadcastState();
       case 'checkpoints': await cfg().update('checkpoints', !!value, vscode.ConfigurationTarget.Global); break;
+      case 'economy': await cfg().update('economy', !!value, vscode.ConfigurationTarget.Global);
+        say(value ? 'Economy on. Existing sessions keep their model.' : 'Economy off.'); break;
       case 'stepOutput': await cfg().update('stepOutput', !!value, vscode.ConfigurationTarget.Global); break;
     }
     this.sendState();
@@ -568,6 +574,11 @@ class ChatHost {
     const setSel = (s) => this.setModel({ ...this.selectionFor(), ...s });
     const show = async (content, language) => vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ content, language }), { preview: true });
     switch (cmd) {
+      case '/economy': {
+        const mode = arg.toLowerCase();
+        if (mode && mode !== 'on' && mode !== 'off') throw new Error('Use /economy on|off');
+        return this.setOption('economy', mode ? mode === 'on' : cfg().get('economy') === false);
+      }
       case '/new': case '/clear': return this.newChat();
       case '/history': case '/sessions': return this.post({ type: 'openHistory', search: arg });
       case '/model': return this.post({ type: 'openPicker' });
@@ -662,7 +673,17 @@ class ChatHost {
   async prepare(text, includeContext, files, voice, opts) {
     const c = cfg(), cwd = workspaceDir();
     if (c.get('autosave')) await vscode.workspace.saveAll(false);
-    let prompt = opts.noExpand ? text : text + (await expandMentions(text, this.ext)) + (await this.contextBlock(includeContext));
+    let prompt = text, truncated = false;
+    if (!opts.noExpand) {
+      const economy = c.get('economy') !== false, limit = economy ? 12000 : Infinity;
+      const mentions = await expandMentions(text, this.ext, limit);
+      const editor = !economy || (includeContext && mentions.length < limit) ? await this.contextBlock(includeContext) : '';
+      const context = mentions + editor;
+      truncated = context.length > limit || (economy && includeContext && mentions.length >= limit);
+      prompt += context.slice(0, limit);
+      if (truncated) prompt += '\n[Context truncated. Request specific lines if needed.]';
+      if (economy && (text || files.length)) prompt += '\n\nBe concise. Use only necessary tools and focused checks.';
+    }
     if (voice) prompt = 'The attached .wav file is my voice message. Transcribe it (show the transcript first, in one quoted line), then do what it asks.' + (prompt ? '\n\n' + prompt : '');
     else if (!prompt) prompt = 'See the attached file(s).';
     const plan = this.planFirst && !opts.noExpand;
@@ -675,7 +696,7 @@ class ChatHost {
     await this.ext.loadModels();
     if (fresh && !chat.forkOf) { chat.model = this.ext.describeModel(); chat.sel = { ...this.store.selection }; }
     const sw = fresh ? null : this.pendingSwitch(); // the model was changed mid-chat
-    const user = { role: 'user', text: shown, at: now };
+    const user = { role: 'user', text: shown + (truncated ? '\n[Context limited to 12,000 characters. Use line ranges or /economy off.]' : ''), at: now };
     const answer = { role: 'assistant', text: '', steps: [], at: now, model: (sw || chat.model || {}).label || '' };
     if (plan) answer.plan = true;
     chat.messages.push(user, answer);
@@ -1057,6 +1078,7 @@ class Extension {
       if (m && sel.speed) { const sp = (m.speeds || []).find((x) => x.label.toLowerCase() === sel.speed.toLowerCase()); if (sp) id = sp.model; }
       a.push('-m', id);
     } else if (cfg().get('model')) a.push('-m', cfg().get('model'));
+    else if (!sel.effort && cfg().get('economy') !== false) a.push('-m', 'light');
     else if (explicit) { const d = this.models && this.models.modes.find((x) => x.default); a.push('-m', d ? d.mode : 'standard'); }
     if (sel.effort && !sel.mode) a.push('--effort', sel.effort);
     return a;
@@ -1071,7 +1093,8 @@ class Extension {
     let mode = picked.mode || '', id = picked.model || '';
     const isDefault = (!spec || asSelection) && !mode && !id;
     const out = { head: '', name: '', effort: '', speed: '', tip: '' };
-    if (!M) { out.head = mode ? cap(mode) : id ? '' : 'Default'; out.name = id; out.label = [out.head, out.name].filter(Boolean).join(' · ') || 'Default'; return out; }
+    if (isDefault && !picked.effort && !cfg().get('model') && cfg().get('economy') !== false) mode = 'light';
+    if (!M) { out.head = mode ? cap(mode) : id ? '' : 'Default'; out.name = id; out.label = [out.head, out.name, picked.effort, picked.speed].filter(Boolean).join(' · ') || 'Default'; return out; }
     if (isDefault && cfg().get('model')) id = cfg().get('model');            // perplexity.model setting
     if (id && M.modes.some((x) => x.mode === id)) { mode = id; id = ''; }     // a preset given by name
     if (!mode && !id) { const d = M.modes.find((x) => x.default); if (d) mode = d.mode; } // account default

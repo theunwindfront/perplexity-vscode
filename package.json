@@ -2,7 +2,7 @@
   "name": "perplexity-chat",
   "displayName": "Perplexity Chat",
   "description": "Perplexity Computer in VS Code and Antigravity: a Sessions side bar, chats in editor tabs, model picker, voice, images, @-mentions, slash commands, fix-with actions and change review. Uses the Perplexity CLI.",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "publisher": "theunwindfront",
   "license": "MIT",
   "engines": {
@@ -777,6 +777,11 @@
           "type": "string",
           "default": "perplexity",
           "description": "Path to the perplexity CLI."
+        },
+        "perplexity.economy": {
+          "type": "boolean",
+          "default": true,
+          "description": "Prefer Light for new chats without a model choice. Skip automatic editor context, limit added text to 12,000 characters and request concise replies. Does not switch active sessions."
         },
         "perplexity.model": {
           "type": "string",

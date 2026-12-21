@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1 - 2026-12-21
+
+- **Economy mode** (`perplexity.economy`, on by default): defaults new chats without an explicit model choice to `Light`, skips automatic editor context, limits added `@`-mention and editor context to 12,000 characters, and asks for concise replies with minimal tool calls. Active sessions keep their current model so they do not fork.
+- **Economy toggle and command:** added an Economy switch to the chat options menu and `/economy on|off` (rejects invalid arguments).
+- **Tighter mention reads:** `@file` expansion slices to the remaining context budget instead of always reading up to 80,000 characters first.
+
 ## 1.1.0 - 2026-12-21
 
 - **Checkpoints:** the project folder is snapshotted before and after each turn, in the extension's own storage. The folder doesn't need to be a Git repository.
